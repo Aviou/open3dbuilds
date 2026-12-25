@@ -1,0 +1,370 @@
+/// <reference lib="webworker" />
+// Hybrid CAD Kernel Web Worker
+// Lazy-loads Manifold-3D & Replicad WASM from /wasm/*.wasm, runs L1/L3 DAG cache,
+// 25° crease-angle normal splitting, explicit CAD edges, and zero-copy Transferable returns.
+
+import {
+  collectTransferables,
+  type FuzzParamLimitsRequest,
+  type FuzzParamLimitsResponse,
+  type KernelBuildRequest,
+  type KernelBuildResponse,
+  type KernelWorkerRequest,
+  type PackedPartMesh,
+  type PartInstance,
+  type ParamLimitResult,
+  type StepImportRequest,
+  type StepImportResponse,
+} from "./protocol";
+import {
+  ContentAddressedDagCache,
+  clonePackedPartForTransfer,
+  estimatePartBytes,
+  fnv1a32,
+} from "@/lib/kernel/dag-cache";
+import {
+  buildCustomAssembly,
+  buildDeskFigurineAssembly,
+  buildFeatureSteps,
+  buildHeadphoneClampAssembly,
+  buildPhoneStandAssembly,
+  buildPlanetaryGearAssembly,
+  computeOverallBBox,
+  type ManifoldApi,
+} from "@/lib/kernel/dsl-runtime";
+import { translateKernelError } from "@/lib/kernel/error-translator";
+
+const dagCache = new ContentAddressedDagCache<PackedPartMesh>(256 * 1024 * 1024);
+
+let manifoldApi: ManifoldApi | null = null;
+let manifoldLoading: Promise<ManifoldApi | null> | null = null;
+let replicadReady = false;
+
+async function ensureManifoldWasm(): Promise<ManifoldApi | null> {
+  if (manifoldApi) return manifoldApi;
+  if (manifoldLoading) return manifoldLoading;
+
+  manifoldLoading = (async () => {
+    try {
+      const mod = await import("manifold-3d");
+      const factory = (mod as unknown as { default: (opts: { locateFile: () => string }) => Promise<ManifoldApi & { setup?: () => void }> }).default;
+      const wasm = await factory({
+        locateFile: () => "/wasm/manifold.wasm",
+      });
+      if (typeof wasm.setup === "function") wasm.setup();
+      manifoldApi = wasm;
+      return manifoldApi;
+    } catch {
+      return null;
+    }
+  })();
+
+  return manifoldLoading;
+}
+
+// Kick off background lazy probe for Replicad WASM availability without blocking first render
+async function probeReplicadWasm(): Promise<void> {
+  try {
+    const res = await fetch("/wasm/replicad_single.wasm", { method: "HEAD" });
+    if (res.ok) replicadReady = true;
+  } catch {
+    replicadReady = false;
+  }
+}
+
+void probeReplicadWasm();
+
+/**
+ * Bumped by every incoming `build`. Parameter fuzzing captures the value it started on and
+ * bails the moment a newer build arrives, so a slider drag is never held up behind a sweep.
+ */
+let buildGeneration = 0;
+
+/** Runs the right assembly builder for a request, without touching the DAG cache. */
+function runAssembly(
+  assemblyId: string,
+  customSpec: KernelBuildRequest["customSpec"],
+  params: Record<string, number>,
+  suppressedFeatures: Record<string, boolean>,
+  quality: KernelBuildRequest["quality"],
+  mApi: ManifoldApi | null,
+): { parts: PackedPartMesh[]; instances: PartInstance[]; diagnostics: KernelBuildResponse["diagnostics"] } {
+  if (customSpec) return buildCustomAssembly(customSpec, params, suppressedFeatures, quality);
+  if (assemblyId === "desk-figurine") return buildDeskFigurineAssembly(params, suppressedFeatures, quality);
+  if (assemblyId === "headphone-clamp") return buildHeadphoneClampAssembly(params, suppressedFeatures, quality);
+  if (assemblyId === "planetary-gear") return buildPlanetaryGearAssembly(params, suppressedFeatures, quality);
+  return buildPhoneStandAssembly(params, suppressedFeatures, quality, mApi);
+}
+
+/**
+ * Geometry-only validity test used by the Limit Guard: a parameter value is "safe" when the
+ * builder returns watertight parts with finite coordinates and no error diagnostic.
+ */
+function probeParamValue(
+  req: FuzzParamLimitsRequest,
+  key: string,
+  value: number,
+): { ok: boolean; error?: string } {
+  try {
+    const probeParams = { ...req.params, [key]: value };
+    const built = runAssembly(
+      req.assemblyId,
+      req.customSpec ?? null,
+      probeParams,
+      req.suppressedFeatures,
+      "draft",
+      null,
+    );
+    if (built.parts.length === 0) return { ok: false, error: "No solid produced" };
+    for (const part of built.parts) {
+      if (part.indices.length < 12) return { ok: false, error: `${part.name} degenerated` };
+      if (!part.isWatertight) return { ok: false, error: `${part.name} is not watertight` };
+      for (let i = 0; i < part.bbox.length; i++) {
+        if (!Number.isFinite(part.bbox[i])) return { ok: false, error: `${part.name} bbox is not finite` };
+      }
+    }
+    const fatal = built.diagnostics.find((d) => d.severity === "error");
+    if (fatal) return { ok: false, error: fatal.message };
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Geometry build failed" };
+  }
+}
+
+/**
+ * Tests every parameter at both bounds and reports the widest range that still builds.
+ *
+ * Each parameter yields the event loop before and after its probes, so a `build` message
+ * queued behind the sweep is picked up immediately and the sweep aborts itself.
+ */
+async function handleFuzzParamLimits(req: FuzzParamLimitsRequest): Promise<void> {
+  const t0 = performance.now();
+  const startGeneration = buildGeneration;
+  const results: ParamLimitResult[] = [];
+
+  for (const def of req.paramDefs) {
+    await new Promise((r) => setTimeout(r, 0));
+    if (buildGeneration !== startGeneration) return; // a newer build superseded this sweep
+
+    const minProbe = probeParamValue(req, def.key, def.min);
+    if (buildGeneration !== startGeneration) return;
+    const maxProbe = probeParamValue(req, def.key, def.max);
+    if (buildGeneration !== startGeneration) return;
+
+    const current = req.params[def.key] ?? def.value;
+    // Where a bound fails, retreat toward the live value in quarter-steps until it builds,
+    // so "Clamp Safe Bounds" has a real, verified number to narrow the slider to.
+    let safeMin = def.min;
+    if (!minProbe.ok) {
+      safeMin = current;
+      for (let k = 3; k >= 1; k--) {
+        const candidate = Number((def.min + ((current - def.min) * k) / 4).toFixed(4));
+        if (probeParamValue(req, def.key, candidate).ok) {
+          safeMin = candidate;
+          break;
+        }
+        if (buildGeneration !== startGeneration) return;
+      }
+    }
+
+    let safeMax = def.max;
+    if (!maxProbe.ok) {
+      safeMax = current;
+      for (let k = 3; k >= 1; k--) {
+        const candidate = Number((def.max - ((def.max - current) * k) / 4).toFixed(4));
+        if (probeParamValue(req, def.key, candidate).ok) {
+          safeMax = candidate;
+          break;
+        }
+        if (buildGeneration !== startGeneration) return;
+      }
+    }
+
+    results.push({
+      key: def.key,
+      label: def.label,
+      minOk: minProbe.ok,
+      maxOk: maxProbe.ok,
+      safeMin,
+      safeMax,
+      error: minProbe.error ?? maxProbe.error,
+    });
+  }
+
+  const response: FuzzParamLimitsResponse = {
+    type: "fuzz_param_limits_result",
+    requestId: req.requestId,
+    elapsedMs: Math.round(performance.now() - t0),
+    testedCount: results.length,
+    passedCount: results.filter((r) => r.minOk && r.maxOk).length,
+    results,
+  };
+  self.postMessage(response);
+}
+
+/**
+ * Imports a STEP / STP file through Replicad's OpenCASCADE build.
+ *
+ * The OCCT WASM module (~8 MB) is only instantiated here, the first time somebody actually
+ * imports a STEP file — building a showcase assembly never pays for it. Errors are returned
+ * as a structured result rather than thrown so the UI can say exactly what went wrong.
+ */
+async function handleStepImport(req: StepImportRequest): Promise<void> {
+  const fail = (error: string) => {
+    const res: StepImportResponse = {
+      type: "step_import_result",
+      requestId: req.requestId,
+      ok: false,
+      error,
+      meshes: [],
+    };
+    self.postMessage(res);
+  };
+
+  if (!/ISO-10303-21/i.test(req.source.slice(0, 4096))) {
+    fail("This file does not start with an ISO-10303-21 header, so it is not a STEP file.");
+    return;
+  }
+
+  try {
+    const [replicad, ocModule] = await Promise.all([
+      import("replicad"),
+      import("replicad-opencascadejs/src/replicad_single.js"),
+    ]);
+    const factory = (ocModule as unknown as {
+      default: (opts: { locateFile: () => string }) => Promise<unknown>;
+    }).default;
+    const oc = await factory({ locateFile: () => "/wasm/replicad_single.wasm" });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    replicad.setOC(oc as any);
+    replicadReady = true;
+
+    const shape = await replicad.importSTEP(new Blob([req.source], { type: "application/step" }));
+    const mesh = shape.mesh({ tolerance: req.toleranceMm ?? 0.05, angularTolerance: 20 });
+
+    if (!mesh.vertices.length || !mesh.triangles.length) {
+      fail("The STEP file parsed, but produced no solid geometry.");
+      return;
+    }
+
+    const res: StepImportResponse = {
+      type: "step_import_result",
+      requestId: req.requestId,
+      ok: true,
+      meshes: [
+        {
+          name: req.fileName.replace(/\.(step|stp)$/i, ""),
+          positions: new Float32Array(mesh.vertices),
+          indices: new Uint32Array(mesh.triangles),
+        },
+      ],
+    };
+    self.postMessage(res, collectTransferables(res));
+  } catch (err) {
+    fail(
+      err instanceof Error
+        ? `OpenCASCADE could not read this STEP file: ${err.message}`
+        : "OpenCASCADE could not read this STEP file.",
+    );
+  }
+}
+
+self.onmessage = async (event: MessageEvent<KernelWorkerRequest>) => {
+  const message = event.data;
+  if (!message) return;
+
+  if (message.type === "fuzz_param_limits") {
+    await handleFuzzParamLimits(message);
+    return;
+  }
+  if (message.type === "import_step") {
+    await handleStepImport(message);
+    return;
+  }
+  if (message.type !== "build") return;
+
+  const req = message;
+  buildGeneration++;
+
+  const t0 = performance.now();
+  try {
+    // Load Manifold-3D WASM lazily (fast 540 KB WASM)
+    const mApi = req.preferWasm !== false ? await ensureManifoldWasm() : null;
+
+    const cacheSignature = fnv1a32(
+      JSON.stringify({
+        a: req.assemblyId,
+        p: req.params,
+        s: req.suppressedFeatures,
+        q: req.quality,
+        c: req.customSpec ?? null,
+        w: Boolean(mApi),
+      }),
+    );
+
+    const built = runAssembly(
+      req.assemblyId,
+      req.customSpec ?? null,
+      req.params,
+      req.suppressedFeatures,
+      req.quality,
+      mApi,
+    );
+    const parts: PackedPartMesh[] = built.parts;
+    const instances: PartInstance[] = built.instances;
+    const diagnostics: KernelBuildResponse["diagnostics"] = built.diagnostics;
+
+    // L1/L3 DAG cache lookup/insert per part
+    const resolvedParts: PackedPartMesh[] = [];
+    for (const part of parts) {
+      const partKey = `${cacheSignature}:${part.partId}`;
+      const cached = dagCache.get(partKey);
+      if (cached) {
+        resolvedParts.push(clonePackedPartForTransfer(cached));
+      } else {
+        dagCache.set(partKey, part, estimatePartBytes(part));
+        resolvedParts.push(clonePackedPartForTransfer(part));
+      }
+    }
+
+    const overallBbox = computeOverallBBox(resolvedParts, instances);
+    const partMassMap = new Map(resolvedParts.map((p) => [p.partId, p.massGrams]));
+    const totalMassGrams = Number(
+      instances.reduce((acc, inst) => acc + (partMassMap.get(inst.partId) ?? 0), 0).toFixed(1),
+    );
+
+    const response: KernelBuildResponse = {
+      type: "build_result",
+      requestId: req.requestId,
+      elapsedMs: Math.round(performance.now() - t0),
+      cacheHitRatio: Number(dagCache.getHitRatio().toFixed(2)),
+      wasmStatus: {
+        replicadReady,
+        manifoldReady: Boolean(mApi),
+      },
+      parts: resolvedParts,
+      instances,
+      overallBbox,
+      totalMassGrams,
+      diagnostics,
+      featureSteps: buildFeatureSteps(resolvedParts, instances),
+    };
+
+    const transferables = collectTransferables(response);
+    self.postMessage(response, transferables);
+  } catch (err) {
+    const response: KernelBuildResponse = {
+      type: "build_result",
+      requestId: req.requestId,
+      elapsedMs: Math.round(performance.now() - t0),
+      cacheHitRatio: dagCache.getHitRatio(),
+      wasmStatus: { replicadReady, manifoldReady: Boolean(manifoldApi) },
+      parts: [],
+      instances: [],
+      overallBbox: [-50, -50, 0, 50, 50, 50],
+      totalMassGrams: 0,
+      diagnostics: [translateKernelError(err)],
+    };
+    self.postMessage(response);
+  }
+};

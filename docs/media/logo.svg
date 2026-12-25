@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="open3dbuilds logo">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#f5f3ec"/>
+    </linearGradient>
+    <linearGradient id="topFace" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#edf1f5"/>
+    </linearGradient>
+    <linearGradient id="leftFace" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#242931"/>
+      <stop offset="100%" stop-color="#16191d"/>
+    </linearGradient>
+    <linearGradient id="rightFace" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#2563eb"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Warm-minimalist rounded studio frame -->
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bg)" stroke="#e3e6ea" stroke-width="2"/>
+
+  <!-- Subtle precision drafting registration marks -->
+  <g stroke="#d5dae0" stroke-width="1.2" stroke-linecap="round">
+    <line x1="20" y1="24" x2="28" y2="24"/>
+    <line x1="24" y1="20" x2="24" y2="28"/>
+    <line x1="100" y1="104" x2="108" y2="104"/>
+    <line x1="104" y1="100" x2="104" y2="108"/>
+  </g>
+
+  <!-- Soft warm ground shadow -->
+  <polygon points="64,111 35,95 64,80 93,95" fill="#e5e8ec"/>
+
+  <!-- Isometric precision machined cube -->
+  <!-- Left face (#16191d charcoal ink) -->
+  <polygon points="64,69 32,51 32,87 64,105" fill="url(#leftFace)" stroke="#16191d" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Right face (#2563eb CAD cobalt) -->
+  <polygon points="64,69 96,51 96,87 64,105" fill="url(#rightFace)" stroke="#16191d" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Top face (warm paper white) -->
+  <polygon points="64,33 96,51 64,69 32,51" fill="url(#topFace)" stroke="#16191d" stroke-width="2" stroke-linejoin="round"/>
+
+  <!-- Subtle FDM layer-line accents -->
+  <g fill="none" stroke-linecap="round">
+    <path d="M37 64 L59 76.5" stroke="#ffffff" stroke-opacity="0.28" stroke-width="1.8"/>
+    <path d="M37 74 L59 86.5" stroke="#ffffff" stroke-opacity="0.20" stroke-width="1.8"/>
+    <path d="M37 84 L59 96.5" stroke="#ffffff" stroke-opacity="0.14" stroke-width="1.8"/>
+    <path d="M69 76.5 L91 64" stroke="#ffffff" stroke-opacity="0.38" stroke-width="1.8"/>
+    <path d="M69 86.5 L91 74" stroke="#ffffff" stroke-opacity="0.26" stroke-width="1.8"/>
+  </g>
+
+  <!-- Active extruded filament toolpath (#d97757 terracotta) -->
+  <polygon points="64,40 82,51 64,62 46,51" fill="none" stroke="#d97757" stroke-width="3.2" stroke-linejoin="round"/>
+  <circle cx="64" cy="51" r="3.4" fill="#d97757"/>
+
+  <!-- Minimalist precision extruder nozzle centered above build datum -->
+  <rect x="57" y="12" width="14" height="9" rx="2.5" fill="#16191d"/>
+  <polygon points="59,21 69,21 66.2,28.5 61.8,28.5" fill="#d97757" stroke="#16191d" stroke-width="1.5" stroke-linejoin="round"/>
+  <line x1="64" y1="29.5" x2="64" y2="46" stroke="#d97757" stroke-width="2" stroke-dasharray="2.5 2.5" stroke-linecap="round"/>
+
+  <!-- Crisp CAD vertex datum indicators -->
+  <circle cx="32" cy="51" r="2.6" fill="#2563eb"/>
+  <circle cx="96" cy="51" r="2.6" fill="#2563eb"/>
+  <circle cx="64" cy="105" r="2.4" fill="#16191d"/>
+</svg>

@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "description": "Zero-code hot-swappable CC0 / custom GLB desk props for Try it DeskRoomStage. Drop any .glb matching a prop id here and list it in models[], or place overrides in public/assets/local-overrides/.",
+  "models": [],
+  "overridesDir": "/assets/local-overrides",
+  "supportedIds": [
+    "desk",
+    "mug",
+    "book",
+    "desk_lamp",
+    "desk_plant",
+    "toy_car",
+    "phone",
+    "notebook",
+    "pencil",
+    "window"
+  ]
+}

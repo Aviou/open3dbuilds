@@ -1,0 +1,353 @@
+"use client";
+
+// Spec 05 §3A: Top Workspace Navigation & Collaboration Bar
+
+import React, { useState } from "react";
+import {
+  Activity,
+  ChevronDown,
+  FileUp,
+  Github,
+  Hammer,
+  History,
+  KeyRound,
+  MapPin,
+  Play,
+  Plus,
+  Settings,
+  Share2,
+  SlidersHorizontal,
+  Sparkles,
+} from "lucide-react";
+import { useWorkbenchStore, type WorkspaceMode } from "@/stores/useWorkbenchStore";
+import { SHOWCASE_ASSEMBLIES, type ShowcaseAssemblyId } from "@/lib/kernel/showcase-assemblies";
+import { isByokVerified, byokShortLabel } from "@/lib/ai/byok";
+import { GITHUB_REPO_URL } from "@/lib/links";
+import { IsoLogoMark } from "./IsoLogoMark";
+import { ExportMenu } from "./ExportMenu";
+
+export function TopModeBar() {
+  const mode = useWorkbenchStore((s) => s.mode);
+  const setMode = useWorkbenchStore((s) => s.setMode);
+  const assemblyId = useWorkbenchStore((s) => s.assemblyId);
+  const loadShowcaseAssembly = useWorkbenchStore((s) => s.loadShowcaseAssembly);
+  const goHome = useWorkbenchStore((s) => s.goHome);
+  const activeVersion = useWorkbenchStore((s) => s.activeVersion);
+  const versionsDrawerOpen = useWorkbenchStore((s) => s.versionsDrawerOpen);
+  const setVersionsDrawerOpen = useWorkbenchStore((s) => s.setVersionsDrawerOpen);
+  const activeTool = useWorkbenchStore((s) => s.activeTool);
+  const setActiveTool = useWorkbenchStore((s) => s.setActiveTool);
+  const pinNotes = useWorkbenchStore((s) => s.pinNotes);
+  const openSettingsModal = useWorkbenchStore((s) => s.openSettingsModal);
+  const openApiKeyModal = useWorkbenchStore((s) => s.openApiKeyModal);
+  const setImportModalOpen = useWorkbenchStore((s) => s.setImportModalOpen);
+  const showToast = useWorkbenchStore((s) => s.showToast);
+  const setComposerPrefill = useWorkbenchStore((s) => s.setComposerPrefill);
+  const byok = useWorkbenchStore((s) => s.byok);
+
+  const [newViewOpen, setNewViewOpen] = useState(false);
+  const [showcaseOpen, setShowcaseOpen] = useState(false);
+  // Bumping this counter opens the Export dropdown; each ExportMenu instance owns its own
+  // visibility, so Share drives exactly the one in this bar.
+  const [exportOpenSignal, setExportOpenSignal] = useState(0);
+
+  const keyVerified = isByokVerified(byok);
+  const openPinCount = pinNotes.filter((p) => p.status === "open").length;
+
+  /**
+   * Share copies the live URL, then opens the Export dialog: a browser-local CAD draft has
+   * no server to publish to, so the honest shareable artifact is the exported package.
+   */
+  const handleShare = async () => {
+    let copied = false;
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      try {
+        await navigator.clipboard.writeText(window.location.href);
+        copied = true;
+      } catch {
+        // Clipboard permission denied — the Export dialog below is still the real answer.
+      }
+    }
+    setExportOpenSignal((n) => n + 1);
+    showToast(
+      copied
+        ? "Link copied — export a 3MF/STEP/kit.zip package to share the model itself"
+        : "Export a 3MF/STEP/kit.zip package to share the model itself",
+    );
+  };
+
+  const tabs: Array<{ id: WorkspaceMode; label: string; icon: React.ReactNode }> = [
+    { id: "editor", label: "Editor", icon: <SlidersHorizontal className="h-3.5 w-3.5" /> },
+    { id: "try_it", label: "Try it", icon: <Play className="h-3.5 w-3.5" /> },
+    { id: "build_it", label: "Build it", icon: <Hammer className="h-3.5 w-3.5" /> },
+    { id: "stress_test", label: "Stress Test", icon: <Activity className="h-3.5 w-3.5" /> },
+  ];
+
+  return (
+    <header className="relative z-30 flex h-[45px] shrink-0 items-center justify-between border-b border-black/8 bg-white px-2.5">
+      {/* Left: Home + Mode Segmented Control + New View (+) + Showcase Switcher */}
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          data-testid="home-btn"
+          onClick={goHome}
+          title="New build — back to the prompt home screen"
+          className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-1.5 text-[12.5px] font-medium text-[#000000cc] transition hover:bg-black/5"
+        >
+          <IsoLogoMark className="h-[18px] w-[18px]" />
+          <span className="hidden sm:inline">New</span>
+        </button>
+        <div className="h-5 w-px shrink-0 bg-black/10" />
+
+        <div
+          role="tablist"
+          aria-label="Workspace modes"
+          className="flex h-8 items-center rounded-lg bg-black/[0.05] p-0.5"
+        >
+          {tabs.map((tab) => {
+            const active = mode === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                data-testid={`mode-tab-${tab.id}`}
+                onClick={() => setMode(tab.id)}
+                className={`flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] px-2 text-[12.5px] font-medium transition-all ${
+                  active
+                    ? "bg-white text-[#000000e6] shadow-[0_1px_2px_rgba(11,11,11,0.08)]"
+                    : "text-[#00000099] hover:text-[#000000e6]"
+                }`}
+              >
+                {tab.icon}
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* New view (+) — exact 3-option Add View popover */}
+        <div className="relative">
+          <button
+            type="button"
+            data-testid="add-view-btn"
+            title="New view"
+            onClick={() => setNewViewOpen((v) => !v)}
+            className={`flex h-7 w-7 items-center justify-center rounded-lg transition ${
+              newViewOpen
+                ? "bg-[#e7f2fc] text-[#257de0]"
+                : "text-[#00000099] hover:bg-black/5 hover:text-[#000000e6]"
+            }`}
+          >
+            <Plus className="h-4 w-4" />
+          </button>
+          {newViewOpen && (
+            <>
+              <div className="fixed inset-0 z-40" onClick={() => setNewViewOpen(false)} />
+              <div
+                data-testid="add-view-popover"
+                className="o3d-capsule absolute left-0 top-9 z-50 w-[238px] p-1.5"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewViewOpen(false);
+                    setMode("try_it");
+                  }}
+                  className="flex w-full flex-col rounded-lg px-2.5 py-2 text-left hover:bg-black/5"
+                >
+                  <span className="text-[13px] font-medium text-[#000000e6]">Try it</span>
+                  <span className="text-[11.5px] text-[#00000080]">Add another scenario</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewViewOpen(false);
+                    setMode("build_it");
+                  }}
+                  className="flex w-full flex-col rounded-lg px-2.5 py-2 text-left hover:bg-black/5"
+                >
+                  <span className="text-[13px] font-medium text-[#000000e6]">Build it</span>
+                  <span className="text-[11.5px] text-[#00000080]">Add another way to build it</span>
+                </button>
+                <div className="my-1 border-t border-black/8" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewViewOpen(false);
+                    setComposerPrefill("Create a custom engineering view showing ");
+                    showToast("Describe your custom view in the chat composer");
+                  }}
+                  className="flex w-full flex-col rounded-lg px-2.5 py-2 text-left hover:bg-black/5"
+                >
+                  <span className="text-[13px] font-medium text-[#000000e6]">Something else…</span>
+                  <span className="text-[11.5px] text-[#00000080]">Describe a custom view</span>
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Built-in Showcase Assembly Picker — all 4 curated examples + any prompt build */}
+        <div className="relative ml-1 border-l border-black/10 pl-2">
+          <button
+            type="button"
+            data-testid="showcase-switcher"
+            onClick={() => setShowcaseOpen((v) => !v)}
+            className="flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-black/10 bg-[#faf9f5] px-2 text-[12px] font-medium text-[#000000cc] hover:bg-black/5"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-[#d97757]" />
+            <span>{assemblyId === "custom" ? "Custom Build" : SHOWCASE_ASSEMBLIES[assemblyId].title}</span>
+            <ChevronDown className="h-3 w-3 opacity-60" />
+          </button>
+
+          {showcaseOpen && (
+            <>
+              <div className="fixed inset-0 z-40" onClick={() => setShowcaseOpen(false)} />
+              <div
+                data-testid="showcase-menu"
+                className="o3d-capsule absolute left-0 top-9 z-50 w-[290px] p-1.5"
+              >
+                <div className="px-2 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-[#00000066]">
+                  Built-in Engineered Examples
+                </div>
+                {(Object.keys(SHOWCASE_ASSEMBLIES) as ShowcaseAssemblyId[]).map((id) => {
+                  const def = SHOWCASE_ASSEMBLIES[id];
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      data-testid={`showcase-item-${id}`}
+                      onClick={() => {
+                        loadShowcaseAssembly(id);
+                        setShowcaseOpen(false);
+                      }}
+                      className={`flex w-full flex-col rounded-lg px-2.5 py-2 text-left hover:bg-black/5 ${
+                        assemblyId === id ? "bg-[#e7f2fc]/70" : ""
+                      }`}
+                    >
+                      <span className="text-[13px] font-medium text-[#000000e6]">{def.title}</span>
+                      <span className="text-[11px] text-[#00000080]">{def.subtitle}</span>
+                    </button>
+                  );
+                })}
+                {assemblyId === "custom" && (
+                  <>
+                    <div className="my-1 border-t border-black/8" />
+                    <div className="flex w-full flex-col rounded-lg bg-[#e7f2fc]/70 px-2.5 py-2 text-left">
+                      <span className="text-[13px] font-medium text-[#000000e6]">Custom Build</span>
+                      <span className="text-[11px] text-[#00000080]">Generated from your prompt</span>
+                    </div>
+                  </>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Right: Version vN + 3D Pin + Import + API Key + GitHub + Settings + Share + Download */}
+      <div className="flex shrink-0 items-center gap-1">
+        <button
+          type="button"
+          data-testid="versions-btn"
+          onClick={() => setVersionsDrawerOpen(!versionsDrawerOpen)}
+          className={`flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-[12px] font-medium font-mono-num transition ${
+            versionsDrawerOpen
+              ? "bg-[#e7f2fc] text-[#257de0] ring-1 ring-[#257de0]/30"
+              : "text-[#000000cc] hover:bg-black/5"
+          }`}
+          title="Version history & semantic parameter diff"
+        >
+          <History className="h-3.5 w-3.5" />
+          <span>v{activeVersion}</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="pin-tool-btn"
+          onClick={() => setActiveTool(activeTool === "pin_note" ? "select" : "pin_note")}
+          className={`relative flex h-7 w-7 items-center justify-center rounded-lg transition ${
+            activeTool === "pin_note"
+              ? "bg-[#2563eb]/15 text-[#1757ac] ring-1 ring-[#2563eb]/40"
+              : "text-[#00000099] hover:bg-black/5"
+          }`}
+          title="3D Pin-to-Edit — point at a face and say what should change (P)"
+        >
+          <MapPin className="h-3.5 w-3.5" />
+          {openPinCount > 0 && (
+            <span className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-[#d97757] px-0.5 text-[9px] font-bold text-white">
+              {openPinCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          data-testid="workbench-import-btn"
+          onClick={() => setImportModalOpen(true)}
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#00000099] hover:bg-black/5 hover:text-[#000000e6]"
+          title="Import STL / OBJ / 3MF / STEP / SVG / DXF"
+        >
+          <FileUp className="h-3.5 w-3.5" />
+        </button>
+
+        {/* API Key pill — emerald dot + active model once a live test has passed */}
+        <button
+          type="button"
+          data-testid="workbench-api-key-btn"
+          onClick={() => openApiKeyModal(null)}
+          className={`flex h-7 min-w-0 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[12px] font-medium transition ${
+            keyVerified
+              ? "bg-[#e6f6ee] text-[#0f7a52] hover:bg-[#d8f1e4]"
+              : "bg-black/[0.04] text-[#000000aa] hover:bg-black/8"
+          }`}
+          title={keyVerified ? "AI provider connected" : "Add your AI API key (stays in this browser)"}
+        >
+          {keyVerified ? (
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#10a122]" />
+          ) : (
+            <KeyRound className="h-3.5 w-3.5 shrink-0" />
+          )}
+          <span className="max-w-[150px] truncate">{keyVerified ? byokShortLabel(byok) : "API Key"}</span>
+        </button>
+
+        <a
+          data-testid="workbench-github-cta"
+          href={GITHUB_REPO_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#16191d] px-2 text-[12px] font-semibold text-white transition hover:bg-[#2b3038]"
+          title="open3dbuilds on GitHub"
+        >
+          <Github className="h-3.5 w-3.5" />
+          <span className="hidden lg:inline">GitHub</span>
+        </a>
+
+        <button
+          type="button"
+          data-testid="settings-btn"
+          onClick={() => openSettingsModal("general")}
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#00000099] hover:bg-black/5 hover:text-[#000000e6]"
+          title="CAD Navigation & Shortcuts Settings"
+        >
+          <Settings className="h-3.5 w-3.5" />
+        </button>
+
+        <button
+          type="button"
+          data-testid="share-btn"
+          onClick={() => void handleShare()}
+          className="flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-black/12 px-2 text-[12px] font-medium text-[#000000e6] hover:bg-black/5"
+          title="Copy this page's link and open the export package dialog"
+        >
+          <Share2 className="h-3.5 w-3.5" />
+          <span className="hidden lg:inline">Share</span>
+        </button>
+
+        <ExportMenu openSignal={exportOpenSignal} />
+      </div>
+    </header>
+  );
+}

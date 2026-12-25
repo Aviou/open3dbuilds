@@ -1,0 +1,1318 @@
+import { create } from "zustand";
+import type {
+  BedPlacement,
+  CustomAssemblySpec,
+  FeatureStep,
+  KernelDiagnostic,
+  OverlapHit,
+  PackedPartMesh,
+  ParamDef,
+  ParamLimitResult,
+  PartInstance,
+} from "@/workers/protocol";
+import { DEFAULT_PRINTER, DEFAULT_PRINTER_ID } from "@/lib/printers/default-printer";
+import {
+  loadShowcaseAssemblies,
+  peekShowcaseAssemblies,
+} from "@/lib/kernel/assembly-registry";
+import type {
+  ShowcaseAssemblyDefinition,
+  ShowcaseAssemblyId,
+} from "@/lib/kernel/showcase-assemblies";
+import {
+  createSnapshotFromBuild,
+  type ProjectVersionSnapshot,
+} from "@/lib/vfs/project-store";
+import { DEFAULT_BYOK, byokFingerprint, isByokVerified, type ByokConfig } from "@/lib/ai/byok";
+import type { GeometryFeatureDigest, ImportedModel } from "@/lib/importers/types-public";
+
+export type { ByokConfig } from "@/lib/ai/byok";
+
+/**
+ * An AI action the user asked for before a verified API key existed.
+ *
+ * Nothing is faked and nothing is dropped: the request is parked here, the API Key modal
+ * opens, and the moment a live `Test & Save` passes the held action runs for real.
+ */
+export type PendingPromptAction =
+  | { kind: "home_prompt"; text: string; attachments: Array<{ name: string; dataUrl: string }> }
+  | { kind: "chat_message"; text: string; attachments: Array<{ name: string; dataUrl: string }> }
+  | { kind: "pin"; pinId: string; text: string };
+
+export type WorkspaceMode = "editor" | "try_it" | "build_it" | "stress_test";
+export type CadTool =
+  | "select"
+  | "pan"
+  | "zoom_box"
+  | "measure"
+  | "edit_by_hand"
+  | "change"
+  | "comment"
+  | "pin_note";
+export type SketchPrimitiveTool = "select" | "freehand" | "measure" | "rect" | "circle" | "line";
+export type CadNavPreset = "default" | "onshape" | "solidworks" | "nx" | "catia";
+export type CameraPresetView = "home" | "front" | "top" | "right" | "back" | "left" | "bottom" | "fit";
+export type SectionAxis = "x" | "y" | "z";
+
+/**
+ * A 3D Pin Note: an instruction anchored to an exact point on a part's surface.
+ *
+ * The surface normal is stored alongside the point so the AI is told which *face* the user
+ * pointed at, not just a coordinate that could belong to either side of a 2 mm wall.
+ */
+export interface PinNote {
+  id: string;
+  /** Sequential label shown in the viewport ("1", "2", …). */
+  index: number;
+  partId: string;
+  partLabel: string;
+  /** Exact surface hit point in mm, assembly space. */
+  point: [number, number, number];
+  /** Outward surface normal at the hit point, unit length. */
+  normal: [number, number, number];
+  text: string;
+  status: "open" | "resolved";
+  /** The model's concise answer, shown inside the pin popover once it replies. */
+  reply?: string;
+  createdAt: string;
+}
+
+/** Outcome of one background parameter boundary sweep. */
+export interface LimitGuardState {
+  status: "idle" | "running" | "done";
+  testedCount: number;
+  passedCount: number;
+  results: ParamLimitResult[];
+}
+
+export interface AgentCursorState {
+  active: boolean;
+  following: boolean;
+  label: string;
+  positionMm: [number, number, number];
+  progressPct?: number;
+}
+
+export interface MeasurePoint {
+  pointMm: [number, number, number];
+  snapKind: "center" | "cut" | "corner" | "edge" | "face";
+  bodyId?: string;
+}
+
+export interface ChatQuestionItem {
+  id: string;
+  question: string;
+  options: Array<{ id: string; label: string; isGuess?: boolean; paramPatch?: Record<string, number> }>;
+  selectedOptionId?: string;
+  customAnswer?: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant" | "system";
+  content: string;
+  timestamp: string;
+  attachments?: Array<{ name: string; dataUrl: string }>;
+  artifactCard?: {
+    title: string;
+    version: string;
+    partCount: number;
+    massGrams: number;
+  };
+  visionCritique?: {
+    iteration: number;
+    verdict: string;
+    contactSheetDataUrl?: string;
+    sectionCutDataUrl?: string;
+    scores?: Record<string, number>;
+    defectCount?: number;
+  };
+  questions?: ChatQuestionItem[];
+  questionsSubmitted?: boolean;
+  /** Renders the one-click "Re-test your AI API key" callout on a provider failure. */
+  connectKeyCta?: boolean;
+}
+
+export interface WorkbenchState {
+  /**
+   * `home` is the default: a clean prompt-first landing workspace with no model loaded and
+   * no synthetic chat thread. The 3D workbench only mounts once the user submits a prompt
+   * or opens one of the curated examples.
+   */
+  activeView: "home" | "workbench";
+
+  // Active project & mode
+  assemblyId: ShowcaseAssemblyId | "custom";
+  customSpec: CustomAssemblySpec | null;
+  /**
+   * Geometry the user brought in from a file.
+   *
+   * While this is set the reactive kernel build loop stands down: there is no parametric
+   * recipe to re-evaluate, only the triangles that were imported. Asking the AI for a
+   * modification produces a real `customSpec`, which clears it again.
+   */
+  importedModel: ImportedModel | null;
+  /** Measured facts about the imported geometry, shown in the chat thread. */
+  importDigests: GeometryFeatureDigest[];
+  projectTitle: string;
+  mode: WorkspaceMode;
+
+  // CAD Build Output
+  isBuilding: boolean;
+  buildElapsedMs: number;
+  cacheHitRatio: number;
+  wasmStatus: { replicadReady: boolean; manifoldReady: boolean };
+  parts: PackedPartMesh[];
+  instances: PartInstance[];
+  overallBbox: [number, number, number, number, number, number];
+  totalMassGrams: number;
+  diagnostics: KernelDiagnostic[];
+
+  // Parameters & Features
+  paramDefs: ParamDef[];
+  params: Record<string, number>;
+  suppressedFeatures: Record<string, boolean>;
+  hiddenBodies: Record<string, boolean>;
+  isolatedBodyId: string | null;
+  selectedBodyId: string | null;
+  hoveredBodyId: string | null;
+
+  // Viewport Visual Controls
+  renderStyle: "studio" | "classic";
+  fdmLayersEnabled: boolean;
+  showEdges: boolean;
+  showFloorGrid: boolean;
+  xrayEnabled: boolean;
+  explodeAmount: number;
+  sectionEnabled: boolean;
+  sectionAxis: SectionAxis;
+  sectionOffsetMm: number;
+  sectionFlip: boolean;
+
+  // Interactive Tools
+  activeTool: CadTool;
+  sketchTool: SketchPrimitiveTool;
+  measurePoints: MeasurePoint[];
+  /** 3D Pin Notes for the active project, newest last. */
+  pinNotes: PinNote[];
+  /** The pin whose popover is expanded, or null when all are collapsed. */
+  activePinId: string | null;
+  composerAnchorChips: Array<{ id: string; label: string; bodyId: string; positionMm: [number, number, number] }>;
+  composerPrefill: string | null;
+
+  // Camera
+  cameraPresetRequest: { view: CameraPresetView; seq: number } | null;
+  keepViewCube: boolean;
+
+  // Drawers & Modals
+  partsDrawerOpen: boolean;
+  versionsDrawerOpen: boolean;
+  settingsModalOpen: boolean;
+  settingsTab: "general" | "shortcuts" | "byok";
+  /** The focused BYOK API Key modal — also the mandatory gate in front of every AI action. */
+  apiKeyModalOpen: boolean;
+  /** Banner shown at the top of the API Key modal when it opened as a gate. */
+  apiKeyGateReason: string | null;
+  /** The AI action held until a live key test passes, then run automatically. */
+  pendingPromptAction: PendingPromptAction | null;
+  importModalOpen: boolean;
+  /**
+   * A file dropped on the Home composer, handed to the Import modal when it mounts.
+   *
+   * Held in the store rather than passed as a prop because the modal is dynamically imported
+   * and so does not exist yet at the moment of the drop.
+   */
+  droppedImportFile: File | null;
+  howToPrintModalOpen: boolean;
+  toastMessage: string | null;
+
+  // Settings & Navigation
+  navPreset: CadNavPreset;
+  inputDevice: "trackpad" | "mouse";
+  unitSystem: "metric" | "imperial";
+  /** Catalog slug of the selected printer (see `src/lib/printers/catalog.ts`). */
+  printerId: string;
+  selectedPrinter: string;
+  printerBedMm: [number, number];
+  /** Maximum build height of the selected printer, in mm. */
+  printerBedHeightMm: number;
+  /** Slicer keep-out rectangles of the selected printer, in bed coordinates. */
+  printerExcludeZones: Array<[number, number, number, number]>;
+  printColorMode: "single" | "per_plate" | "ams";
+  letterShortcutsEnabled: boolean;
+  byok: ByokConfig;
+
+  // Versions & Diff
+  versions: ProjectVersionSnapshot[];
+  activeVersion: number;
+  comparingVersion: number | null;
+
+  // Try it Sandbox
+  tryItSceneId: string;
+  tryItPlaying: boolean;
+  tryItMuted: boolean;
+  tryItInteractMode: "rotate" | "drag";
+  tryItSliderValue: number;
+  tryItWinterLighting: boolean;
+  tryItReadoutText: string;
+
+  // Build it Studio
+  buildDrawerTab: "steps" | "parts";
+  buildViewBed: boolean;
+  buildStepIndex: number;
+  buildPlaying: boolean;
+  buildProgress: number; // 0..1 within current step
+  buildMuted: boolean;
+  printPlacements: BedPlacement[];
+  printPlateCount: number;
+  printWarnings: string[];
+  overlapHits: OverlapHit[];
+
+  // Pro-CAD Intelligence
+  limitGuard: LimitGuardState;
+  /** Whether translucent `reference` context geometry is drawn in the viewport. */
+  showReferenceParts: boolean;
+
+  // Watch-it-Grow Feature Timeline
+  featureSteps: FeatureStep[];
+  timelineOpen: boolean;
+  timelinePlaying: boolean;
+  /** Steps revealed so far; equals `featureSteps.length` when the model is complete. */
+  timelineStep: number;
+
+  // Stress Test
+  stressExaggeration: number;
+  stressAnimate: boolean;
+  stressLoadScale: number;
+
+  // Agent Cursor & Chat
+  agentCursor: AgentCursorState;
+  chatMessages: ChatMessage[];
+  chatBusy: boolean;
+  chatStatusText: string | null;
+
+  // Actions
+  setMode: (mode: WorkspaceMode) => void;
+  goHome: () => void;
+  openExample: (id: ShowcaseAssemblyId) => void;
+  startPromptBuild: (prompt: string, attachments?: Array<{ name: string; dataUrl: string }>) => void;
+  loadShowcaseAssembly: (id: ShowcaseAssemblyId, opts?: { keepChat?: boolean }) => Promise<void>;
+  setCustomAssembly: (spec: CustomAssemblySpec) => void;
+  /** Drops imported geometry straight into the viewport and attaches its feature digest. */
+  loadImportedModel: (model: ImportedModel, digests: GeometryFeatureDigest[]) => void;
+  setBuildResult: (res: {
+    elapsedMs: number;
+    cacheHitRatio: number;
+    wasmStatus: { replicadReady: boolean; manifoldReady: boolean };
+    parts: PackedPartMesh[];
+    instances: PartInstance[];
+    overallBbox: [number, number, number, number, number, number];
+    totalMassGrams: number;
+    diagnostics: KernelDiagnostic[];
+    featureSteps?: FeatureStep[];
+  }, commitVersionTitle?: string, commitReason?: string) => void;
+  setIsBuilding: (b: boolean) => void;
+
+  setParam: (key: string, value: number) => void;
+  patchParams: (patch: Record<string, number>, commitTitle?: string) => void;
+  toggleFeatureSuppressed: (featureId: string) => void;
+  toggleBodyHidden: (bodyId: string) => void;
+  showAllBodies: () => void;
+  isolateBody: (bodyId: string | null) => void;
+  setSelectedBody: (bodyId: string | null) => void;
+  setHoveredBody: (bodyId: string | null) => void;
+
+  setRenderStyle: (style: "studio" | "classic") => void;
+  setFdmLayersEnabled: (v: boolean) => void;
+  setShowEdges: (v: boolean) => void;
+  setShowFloorGrid: (v: boolean) => void;
+  setXrayEnabled: (v: boolean) => void;
+  setExplodeAmount: (v: number) => void;
+  setSectionEnabled: (v: boolean) => void;
+  setSectionAxis: (axis: SectionAxis) => void;
+  setSectionOffsetMm: (mm: number) => void;
+  setSectionFlip: (flip: boolean) => void;
+
+  setActiveTool: (tool: CadTool) => void;
+  setSketchTool: (tool: SketchPrimitiveTool) => void;
+  addMeasurePoint: (pt: MeasurePoint) => void;
+  clearMeasurePoints: () => void;
+  addPinNote: (pin: Omit<PinNote, "id" | "index" | "status" | "createdAt">) => string;
+  updatePinNote: (id: string, patch: Partial<Pick<PinNote, "text" | "status" | "reply">>) => void;
+  removePinNote: (id: string) => void;
+  setActivePin: (id: string | null) => void;
+  resolveOpenPins: (reply: string) => void;
+  clearPinNotes: () => void;
+  addComposerAnchorChip: (bodyId: string, positionMm: [number, number, number]) => void;
+  removeComposerAnchorChip: (id: string) => void;
+  clearComposerAnchorChips: () => void;
+  setComposerPrefill: (text: string | null) => void;
+
+  requestCameraView: (view: CameraPresetView) => void;
+  setKeepViewCube: (v: boolean) => void;
+
+  setPartsDrawerOpen: (open: boolean) => void;
+  setVersionsDrawerOpen: (open: boolean) => void;
+  openSettingsModal: (tab?: "general" | "shortcuts" | "byok") => void;
+  closeSettingsModal: () => void;
+  openApiKeyModal: (gateReason?: string | null) => void;
+  closeApiKeyModal: () => void;
+  /** Parks an AI action and opens the API Key modal with the gate banner. */
+  requireVerifiedKey: (action: PendingPromptAction, reason?: string) => void;
+  /** Hands back the held action exactly once, clearing it. */
+  takePendingPromptAction: () => PendingPromptAction | null;
+  setImportModalOpen: (open: boolean) => void;
+  setDroppedImportFile: (file: File | null) => void;
+  setHowToPrintModalOpen: (open: boolean) => void;
+  showToast: (msg: string) => void;
+
+  setNavPreset: (preset: CadNavPreset) => void;
+  setInputDevice: (dev: "trackpad" | "mouse") => void;
+  setUnitSystem: (u: "metric" | "imperial") => void;
+  setPrinterById: (printerId: string) => void;
+  setPrintColorMode: (m: "single" | "per_plate" | "ams") => void;
+  setLetterShortcutsEnabled: (v: boolean) => void;
+  /** Any change to protocol/key/baseUrl/model clears `verified` until a live test passes. */
+  updateByok: (patch: Partial<ByokConfig>) => void;
+  /** Called only by a `POST /api/providers/test` that answered HTTP 200. */
+  markByokVerified: () => void;
+  hydrateByokFromStorage: () => void;
+
+  setComparingVersion: (v: number | null) => void;
+  restoreVersion: (v: number) => void;
+
+  setTryItScene: (sceneId: string) => void;
+  setTryItPlaying: (p: boolean) => void;
+  setTryItMuted: (m: boolean) => void;
+  setTryItInteractMode: (m: "rotate" | "drag") => void;
+  setTryItSliderValue: (v: number) => void;
+  setTryItWinterLighting: (v: boolean) => void;
+  setTryItReadoutText: (t: string) => void;
+
+  setBuildDrawerTab: (t: "steps" | "parts") => void;
+  setBuildViewBed: (v: boolean) => void;
+  setBuildStepIndex: (idx: number) => void;
+  setBuildPlaying: (p: boolean) => void;
+  setBuildProgress: (p: number) => void;
+  setBuildMuted: (m: boolean) => void;
+  setPrintAnalysis: (placements: BedPlacement[], plateCount: number, warnings: string[]) => void;
+  setOverlapHits: (hits: OverlapHit[]) => void;
+
+  setLimitGuard: (patch: Partial<LimitGuardState>) => void;
+  clampSafeBounds: () => void;
+  setShowReferenceParts: (v: boolean) => void;
+
+  setFeatureSteps: (steps: FeatureStep[]) => void;
+  setTimelineOpen: (open: boolean) => void;
+  setTimelinePlaying: (playing: boolean) => void;
+  setTimelineStep: (step: number) => void;
+
+  setStressExaggeration: (v: number) => void;
+  setStressAnimate: (v: boolean) => void;
+  setStressLoadScale: (v: number) => void;
+
+  setAgentCursor: (cursor: Partial<AgentCursorState>) => void;
+  stopFollowingAgent: () => void;
+  addChatMessage: (msg: Omit<ChatMessage, "id" | "timestamp">) => void;
+  answerQuestionCard: (msgId: string, questionId: string, optionId: string, customAnswer?: string) => void;
+  submitQuestionCard: (msgId: string) => void;
+  setChatBusy: (busy: boolean, statusText?: string | null) => void;
+}
+
+const BYOK_STORAGE_KEY = "open3dbuilds:byok:v2";
+const SETTINGS_STORAGE_KEY = "open3dbuilds:cad-settings:v1";
+const PRINTER_STORAGE_KEY = "open3dbuilds:printer:v1";
+
+function defaultParamsRecord(def: ShowcaseAssemblyDefinition): Record<string, number> {
+  const rec: Record<string, number> = {};
+  for (const p of def.defaultParams) {
+    rec[p.key] = p.value;
+  }
+  return rec;
+}
+
+function initialChatForAssembly(def: ShowcaseAssemblyDefinition): ChatMessage[] {
+  const id = def.id;
+  return [
+    {
+      id: `sys-welcome-${id}`,
+      role: "assistant",
+      timestamp: "Just now",
+      content: `I've built the **${def.title}** parametric assembly (${def.homeCard.partCount} parts, ${def.homeCard.weightLabel} of filament) ready for FDM printing. ${def.description} Inspect sections, explode the assembly, adjust sliders in **Parts**, test it in **Try it**, preview layer-by-layer printing in **Build it**, or run **Stress Test**.`,
+      artifactCard: {
+        title: def.title,
+        version: "v1",
+        partCount: def.homeCard.partCount,
+        massGrams: Number(def.homeCard.weightLabel.replace(/[^0-9.]/g, "")) || 0,
+      },
+    },
+    {
+      id: `q-card-${id}`,
+      role: "assistant",
+      timestamp: "Just now",
+      content: "While you explore the 3D viewport, feel free to tailor two quick manufacturing defaults:",
+      questions: def.defaultQuestions.map((q) => ({
+        ...q,
+        selectedOptionId: q.options.find((o) => o.isGuess)?.id ?? q.options[0]?.id,
+      })),
+      questionsSubmitted: false,
+    },
+  ];
+}
+
+export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
+  activeView: "home",
+  assemblyId: "phone-stand",
+  customSpec: null,
+  importedModel: null,
+  importDigests: [],
+  // Nothing is loaded on the Home Screen, so the opening state is deliberately empty: the
+  // real title, sliders and scenes arrive with the assembly definition itself.
+  projectTitle: "Untitled Build",
+  mode: "editor",
+
+  isBuilding: false,
+  buildElapsedMs: 0,
+  cacheHitRatio: 0,
+  wasmStatus: { replicadReady: false, manifoldReady: false },
+  parts: [],
+  instances: [],
+  overallBbox: [-50, -30, 0, 50, 125, 140],
+  totalMassGrams: 0,
+  diagnostics: [],
+
+  paramDefs: [],
+  params: {},
+  suppressedFeatures: {},
+  hiddenBodies: {},
+  isolatedBodyId: null,
+  selectedBodyId: null,
+  hoveredBodyId: null,
+
+  renderStyle: "studio",
+  fdmLayersEnabled: true,
+  showEdges: true,
+  showFloorGrid: true,
+  xrayEnabled: false,
+  explodeAmount: 0,
+  sectionEnabled: false,
+  sectionAxis: "x",
+  sectionOffsetMm: 0,
+  sectionFlip: false,
+
+  activeTool: "select",
+  sketchTool: "rect",
+  measurePoints: [],
+  pinNotes: [],
+  activePinId: null,
+  composerAnchorChips: [],
+  composerPrefill: null,
+
+  cameraPresetRequest: null,
+  keepViewCube: true,
+
+  partsDrawerOpen: false,
+  versionsDrawerOpen: false,
+  settingsModalOpen: false,
+  settingsTab: "general",
+  apiKeyModalOpen: false,
+  apiKeyGateReason: null,
+  pendingPromptAction: null,
+  importModalOpen: false,
+  droppedImportFile: null,
+  howToPrintModalOpen: false,
+  toastMessage: null,
+
+  navPreset: "default",
+  inputDevice: "trackpad",
+  unitSystem: "metric",
+  printerId: DEFAULT_PRINTER_ID,
+  selectedPrinter: DEFAULT_PRINTER.label,
+  printerBedMm: [DEFAULT_PRINTER.bed[0], DEFAULT_PRINTER.bed[1]],
+  printerBedHeightMm: DEFAULT_PRINTER.bed[2],
+  printerExcludeZones: DEFAULT_PRINTER.exclude,
+  printColorMode: "per_plate",
+  letterShortcutsEnabled: true,
+  byok: DEFAULT_BYOK,
+
+  versions: [],
+  activeVersion: 1,
+  comparingVersion: null,
+
+  tryItSceneId: "",
+  tryItPlaying: true,
+  tryItMuted: true,
+  tryItInteractMode: "rotate",
+  tryItSliderValue: 60,
+  tryItWinterLighting: false,
+  tryItReadoutText: "",
+
+  buildDrawerTab: "steps",
+  buildViewBed: false,
+  buildStepIndex: 0,
+  buildPlaying: true,
+  buildProgress: 0.45,
+  buildMuted: true,
+  printPlacements: [],
+  printPlateCount: 1,
+  printWarnings: [],
+  overlapHits: [],
+
+  limitGuard: { status: "idle", testedCount: 0, passedCount: 0, results: [] },
+  showReferenceParts: false,
+
+  featureSteps: [],
+  timelineOpen: false,
+  timelinePlaying: false,
+  timelineStep: 0,
+
+  stressExaggeration: 6,
+  stressAnimate: true,
+  stressLoadScale: 1.0,
+
+  agentCursor: {
+    active: false,
+    following: false,
+    label: "",
+    positionMm: [0, 0, 40],
+  },
+  chatMessages: [],
+  chatBusy: false,
+  chatStatusText: null,
+
+  setMode: (mode) =>
+    set((state) => {
+      if (typeof document !== "undefined") {
+        document.documentElement.removeAttribute("data-by-hand");
+      }
+      return {
+        mode,
+        activeTool: mode === "editor" ? (state.activeTool === "edit_by_hand" ? "select" : state.activeTool) : "select",
+        sectionEnabled: mode === "editor" ? state.sectionEnabled : false,
+        versionsDrawerOpen: mode === "editor" ? state.versionsDrawerOpen : false,
+      };
+    }),
+
+  goHome: () =>
+    set({
+      activeView: "home",
+      mode: "editor",
+      importedModel: null,
+      importDigests: [],
+      chatMessages: [],
+      parts: [],
+      instances: [],
+      diagnostics: [],
+      overlapHits: [],
+      versions: [],
+      activeVersion: 1,
+      comparingVersion: null,
+      isBuilding: false,
+      explodeAmount: 0,
+      sectionEnabled: false,
+      xrayEnabled: false,
+      measurePoints: [],
+      pinNotes: [],
+      activePinId: null,
+      limitGuard: { status: "idle" as const, testedCount: 0, passedCount: 0, results: [] },
+      featureSteps: [],
+      timelineStep: 0,
+      timelinePlaying: false,
+      selectedBodyId: null,
+      isolatedBodyId: null,
+      hiddenBodies: {},
+      partsDrawerOpen: false,
+      versionsDrawerOpen: false,
+      chatBusy: false,
+      chatStatusText: null,
+    }),
+
+  openExample: (id) => {
+    // Opening an example needs zero API key and zero sign-up: load the real definition,
+    // then switch views so the workbench never renders a half-populated assembly.
+    void get()
+      .loadShowcaseAssembly(id)
+      .then(() => set({ activeView: "workbench", mode: "editor" }));
+  },
+
+  startPromptBuild: (prompt, attachments) => {
+    const trimmed = prompt.trim();
+    set({
+      activeView: "workbench",
+      mode: "editor",
+      importedModel: null,
+      importDigests: [],
+      // A brand-new prompt build starts from a genuinely empty thread: only what the user wrote.
+      chatMessages: [
+        {
+          id: `u-${Date.now().toString(36)}`,
+          role: "user",
+          content: trimmed || "Analyze attached reference image",
+          timestamp: "Just now",
+          attachments: attachments && attachments.length > 0 ? attachments : undefined,
+        },
+      ],
+      parts: [],
+      instances: [],
+      diagnostics: [],
+      overlapHits: [],
+      versions: [],
+      activeVersion: 1,
+      comparingVersion: null,
+      explodeAmount: 0,
+      sectionEnabled: false,
+      xrayEnabled: false,
+      measurePoints: [],
+      pinNotes: [],
+      activePinId: null,
+      limitGuard: { status: "idle" as const, testedCount: 0, passedCount: 0, results: [] },
+      featureSteps: [],
+      timelineStep: 0,
+      timelinePlaying: false,
+      selectedBodyId: null,
+      isolatedBodyId: null,
+      hiddenBodies: {},
+      isBuilding: true,
+    });
+  },
+
+  loadShowcaseAssembly: async (id, opts) => {
+    const def = (await loadShowcaseAssemblies())[id];
+    const params = defaultParamsRecord(def);
+    if (typeof document !== "undefined") {
+      document.documentElement.removeAttribute("data-by-hand");
+    }
+    set({
+      assemblyId: id,
+      customSpec: null,
+      importedModel: null,
+      importDigests: [],
+      projectTitle: def.title,
+      paramDefs: def.defaultParams,
+      params,
+      // Drop the previous build so the viewport never shows one model under another's
+      // title, and so the camera refit waits for the new geometry.
+      parts: [],
+      instances: [],
+      diagnostics: [],
+      overlapHits: [],
+      suppressedFeatures: {},
+      hiddenBodies: {},
+      isolatedBodyId: null,
+      selectedBodyId: null,
+      explodeAmount: 0,
+      sectionEnabled: false,
+      measurePoints: [],
+      pinNotes: [],
+      activePinId: null,
+      limitGuard: { status: "idle" as const, testedCount: 0, passedCount: 0, results: [] },
+      featureSteps: [],
+      timelineStep: 0,
+      timelinePlaying: false,
+      versions: [],
+      activeVersion: 1,
+      comparingVersion: null,
+      tryItSceneId: def.tryItScenes[0].id,
+      tryItSliderValue: def.tryItScenes[0].sliderDefault ?? 0.9,
+      tryItReadoutText: def.tryItScenes[0].expectedPassText,
+      buildStepIndex: 0,
+      buildProgress: 0.45,
+      buildViewBed: false,
+      chatMessages: opts?.keepChat ? get().chatMessages : initialChatForAssembly(def),
+      isBuilding: true,
+    });
+  },
+
+  setCustomAssembly: (spec) => {
+    const paramDefs: ParamDef[] = spec.params ?? [
+      { key: "scale", label: "Overall Scale", value: 1.0, min: 0.5, max: 2.0, step: 0.05, unit: "ratio" },
+    ];
+    const params: Record<string, number> = {};
+    for (const d of paramDefs) params[d.key] = d.value;
+    set({
+      assemblyId: "custom",
+      customSpec: spec,
+      // A real parametric recipe supersedes imported triangles.
+      importedModel: null,
+      projectTitle: spec.title,
+      paramDefs,
+      params,
+      suppressedFeatures: {},
+      hiddenBodies: {},
+      isolatedBodyId: null,
+      versions: [],
+      activeVersion: 1,
+      comparingVersion: null,
+      isBuilding: true,
+    });
+  },
+
+  loadImportedModel: (model, digests) => {
+    if (typeof document !== "undefined") {
+      document.documentElement.removeAttribute("data-by-hand");
+    }
+    set({
+      activeView: "workbench",
+      mode: "editor",
+      assemblyId: "custom",
+      customSpec: null,
+      importedModel: model,
+      importDigests: digests,
+      projectTitle: model.title,
+      // Imported geometry has no parametric recipe, so there are no sliders to show.
+      paramDefs: [],
+      params: {},
+      suppressedFeatures: {},
+      hiddenBodies: {},
+      isolatedBodyId: null,
+      selectedBodyId: null,
+      explodeAmount: 0,
+      sectionEnabled: false,
+      measurePoints: [],
+      pinNotes: [],
+      activePinId: null,
+      limitGuard: { status: "idle" as const, testedCount: 0, passedCount: 0, results: [] },
+      featureSteps: [],
+      timelineStep: 0,
+      timelinePlaying: false,
+      versions: [],
+      activeVersion: 1,
+      comparingVersion: null,
+      overlapHits: [],
+      diagnostics: [],
+      parts: model.parts,
+      instances: model.instances,
+      overallBbox: model.overallBbox,
+      totalMassGrams: model.totalMassGrams,
+      isBuilding: false,
+      importModalOpen: false,
+    });
+  },
+
+  setBuildResult: (res, commitVersionTitle, commitReason) =>
+    set((state) => {
+      let versions = state.versions;
+      let activeVersion = state.activeVersion;
+
+      // Record initial v1 automatically or explicit new version on user commit
+      if (versions.length === 0 && res.parts.length > 0) {
+        const snap = createSnapshotFromBuild(
+          1,
+          "Initial parametric build",
+          "Baseline assembly generated in Hybrid CAD Kernel",
+          state.assemblyId,
+          state.params,
+          state.suppressedFeatures,
+          res.parts,
+          res.instances,
+          res.totalMassGrams,
+        );
+        versions = [snap];
+        activeVersion = 1;
+      } else if (commitVersionTitle && res.parts.length > 0) {
+        const nextNum = (versions[versions.length - 1]?.version ?? 0) + 1;
+        const snap = createSnapshotFromBuild(
+          nextNum,
+          commitVersionTitle,
+          commitReason ?? "",
+          state.assemblyId,
+          state.params,
+          state.suppressedFeatures,
+          res.parts,
+          res.instances,
+          res.totalMassGrams,
+        );
+        versions = [...versions, snap];
+        activeVersion = nextNum;
+      }
+
+      const featureSteps = res.featureSteps ?? state.featureSteps;
+      return {
+        isBuilding: false,
+        featureSteps,
+        // Each rebuild lands on the finished model unless the user is mid-playback.
+        timelineStep: state.timelinePlaying
+          ? Math.min(state.timelineStep, featureSteps.length)
+          : featureSteps.length,
+        buildElapsedMs: res.elapsedMs,
+        cacheHitRatio: res.cacheHitRatio,
+        wasmStatus: res.wasmStatus,
+        parts: res.parts,
+        instances: res.instances,
+        overallBbox: res.overallBbox,
+        totalMassGrams: res.totalMassGrams,
+        diagnostics: res.diagnostics,
+        versions,
+        activeVersion,
+      };
+    }),
+
+  setIsBuilding: (b) => set({ isBuilding: b }),
+
+  setParam: (key, value) =>
+    set((state) => ({
+      params: { ...state.params, [key]: value },
+      comparingVersion: null,
+    })),
+
+  patchParams: (patch, commitTitle) => {
+    const st = get();
+    const nextParams = { ...st.params, ...patch };
+    set({ params: nextParams, comparingVersion: null });
+    if (commitTitle && st.parts.length > 0) {
+      const nextNum = (st.versions[st.versions.length - 1]?.version ?? 0) + 1;
+      const snap = createSnapshotFromBuild(
+        nextNum,
+        commitTitle,
+        "Parameter adjustment",
+        st.assemblyId,
+        nextParams,
+        st.suppressedFeatures,
+        st.parts,
+        st.instances,
+        st.totalMassGrams,
+      );
+      set({ versions: [...st.versions, snap], activeVersion: nextNum });
+    }
+  },
+
+  toggleFeatureSuppressed: (featureId) =>
+    set((state) => ({
+      suppressedFeatures: {
+        ...state.suppressedFeatures,
+        [featureId]: !state.suppressedFeatures[featureId],
+      },
+    })),
+
+  toggleBodyHidden: (bodyId) =>
+    set((state) => ({
+      hiddenBodies: {
+        ...state.hiddenBodies,
+        [bodyId]: !state.hiddenBodies[bodyId],
+      },
+      isolatedBodyId: null,
+    })),
+
+  showAllBodies: () => set({ hiddenBodies: {}, isolatedBodyId: null }),
+
+  isolateBody: (bodyId) =>
+    set((state) => {
+      if (!bodyId || state.isolatedBodyId === bodyId) {
+        return { isolatedBodyId: null, hiddenBodies: {} };
+      }
+      const hidden: Record<string, boolean> = {};
+      for (const inst of state.instances) {
+        if (inst.bodyId !== bodyId) hidden[inst.bodyId] = true;
+      }
+      return { isolatedBodyId: bodyId, hiddenBodies: hidden };
+    }),
+
+  setSelectedBody: (bodyId) => set({ selectedBodyId: bodyId }),
+  setHoveredBody: (bodyId) => set({ hoveredBodyId: bodyId }),
+
+  setRenderStyle: (renderStyle) => set({ renderStyle }),
+  setFdmLayersEnabled: (fdmLayersEnabled) => set({ fdmLayersEnabled }),
+  setShowEdges: (showEdges) => set({ showEdges }),
+  setShowFloorGrid: (showFloorGrid) => set({ showFloorGrid }),
+  setXrayEnabled: (xrayEnabled) => set({ xrayEnabled }),
+  setExplodeAmount: (explodeAmount) => set({ explodeAmount: Math.max(0, Math.min(1, explodeAmount)) }),
+  setSectionEnabled: (sectionEnabled) => set({ sectionEnabled }),
+  setSectionAxis: (sectionAxis) => set({ sectionAxis }),
+  setSectionOffsetMm: (sectionOffsetMm) => set({ sectionOffsetMm }),
+  setSectionFlip: (sectionFlip) => set({ sectionFlip }),
+
+  setActiveTool: (tool) =>
+    set(() => {
+      if (typeof document !== "undefined") {
+        if (tool === "edit_by_hand") {
+          document.documentElement.setAttribute("data-by-hand", "");
+        } else {
+          document.documentElement.removeAttribute("data-by-hand");
+        }
+      }
+      return {
+        activeTool: tool,
+              agentCursor: tool === "edit_by_hand" ? { active: false, following: false, label: "", positionMm: [0, 0, 0] } : get().agentCursor,
+      };
+    }),
+
+  setSketchTool: (sketchTool) => set({ sketchTool }),
+  addMeasurePoint: (pt) =>
+    set((state) => {
+      const next = state.measurePoints.length >= 2 ? [pt] : [...state.measurePoints, pt];
+      return { measurePoints: next };
+    }),
+  clearMeasurePoints: () => set({ measurePoints: [] }),
+  addPinNote: (pin) => {
+    const id = `pin-note-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    set((state) => ({
+      pinNotes: [
+        ...state.pinNotes,
+        {
+          ...pin,
+          id,
+          index: state.pinNotes.length + 1,
+          status: "open",
+          createdAt: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+        },
+      ],
+      activePinId: id,
+    }));
+    return id;
+  },
+  updatePinNote: (id, patch) =>
+    set((state) => ({
+      pinNotes: state.pinNotes.map((p) => (p.id === id ? { ...p, ...patch } : p)),
+    })),
+  removePinNote: (id) =>
+    set((state) => {
+      // Renumber so the viewport labels stay 1..N with no gaps after a delete.
+      const kept = state.pinNotes
+        .filter((p) => p.id !== id)
+        .map((p, i) => ({ ...p, index: i + 1 }));
+      return { pinNotes: kept, activePinId: state.activePinId === id ? null : state.activePinId };
+    }),
+  setActivePin: (activePinId) => set({ activePinId }),
+  resolveOpenPins: (reply) =>
+    set((state) => ({
+      pinNotes: state.pinNotes.map((p) =>
+        p.status === "open" ? { ...p, status: "resolved" as const, reply } : p,
+      ),
+    })),
+  clearPinNotes: () => set({ pinNotes: [], activePinId: null }),
+  addComposerAnchorChip: (bodyId, positionMm) =>
+    set((state) => ({
+      composerAnchorChips: [
+        ...state.composerAnchorChips,
+        {
+          id: `chip-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          bodyId,
+          positionMm,
+          label: `${bodyId} · (${positionMm[0].toFixed(0)}, ${positionMm[1].toFixed(0)}, ${positionMm[2].toFixed(0)}) mm`,
+        },
+      ],
+    })),
+  removeComposerAnchorChip: (id) =>
+    set((state) => ({ composerAnchorChips: state.composerAnchorChips.filter((c) => c.id !== id) })),
+  clearComposerAnchorChips: () => set({ composerAnchorChips: [] }),
+  setComposerPrefill: (composerPrefill) => set({ composerPrefill }),
+
+  requestCameraView: (view) =>
+    set((state) => ({
+      cameraPresetRequest: { view, seq: (state.cameraPresetRequest?.seq ?? 0) + 1 },
+    })),
+  setKeepViewCube: (keepViewCube) => set({ keepViewCube }),
+
+  setPartsDrawerOpen: (partsDrawerOpen) =>
+    set((state) => ({
+      partsDrawerOpen,
+      versionsDrawerOpen: partsDrawerOpen ? false : state.versionsDrawerOpen,
+    })),
+  setVersionsDrawerOpen: (versionsDrawerOpen) =>
+    set((state) => ({
+      versionsDrawerOpen,
+      partsDrawerOpen: versionsDrawerOpen ? false : state.partsDrawerOpen,
+    })),
+  openSettingsModal: (tab = "general") => set({ settingsModalOpen: true, settingsTab: tab }),
+  closeSettingsModal: () => set({ settingsModalOpen: false }),
+  openApiKeyModal: (gateReason = null) =>
+    set({ apiKeyModalOpen: true, apiKeyGateReason: gateReason, settingsModalOpen: false }),
+  closeApiKeyModal: () =>
+    // Dismissing the gate drops the held action rather than leaving it to fire later from
+    // somewhere the user has since navigated away from.
+    set({ apiKeyModalOpen: false, apiKeyGateReason: null, pendingPromptAction: null }),
+  requireVerifiedKey: (action, reason) =>
+    set({
+      pendingPromptAction: action,
+      apiKeyModalOpen: true,
+      apiKeyGateReason:
+        reason ??
+        "Add and test your AI API key to generate or edit 3D models. Keys stay in your browser only.",
+      settingsModalOpen: false,
+    }),
+  takePendingPromptAction: () => {
+    const action = get().pendingPromptAction;
+    if (action) set({ pendingPromptAction: null });
+    return action;
+  },
+  setImportModalOpen: (importModalOpen) =>
+    set(importModalOpen ? { importModalOpen } : { importModalOpen, droppedImportFile: null }),
+  setDroppedImportFile: (droppedImportFile) => set({ droppedImportFile }),
+  setHowToPrintModalOpen: (howToPrintModalOpen) => set({ howToPrintModalOpen }),
+  showToast: (msg) => {
+    set({ toastMessage: msg });
+    setTimeout(() => {
+      if (get().toastMessage === msg) set({ toastMessage: null });
+    }, 2800);
+  },
+
+  setNavPreset: (navPreset) => {
+    set({ navPreset });
+    try {
+      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify({ navPreset, unitSystem: get().unitSystem }));
+    } catch {
+      // ignore
+    }
+  },
+  setInputDevice: (inputDevice) => set({ inputDevice }),
+  setUnitSystem: (unitSystem) => {
+    set({ unitSystem });
+    try {
+      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify({ navPreset: get().navPreset, unitSystem }));
+    } catch {
+      // ignore
+    }
+  },
+  setPrinterById: (printerId) => {
+    // The 28-machine catalog is fetched on demand so the landing page never carries it.
+    void import("@/lib/printers/catalog").then(({ getPrinter, printerLabel }) => {
+      const spec = getPrinter(printerId);
+      set({
+        printerId: spec.id,
+        selectedPrinter: printerLabel(spec),
+        printerBedMm: [spec.bed[0], spec.bed[1]],
+        printerBedHeightMm: spec.bed[2],
+        printerExcludeZones: spec.exclude ?? [],
+      });
+      try {
+        localStorage.setItem(PRINTER_STORAGE_KEY, spec.id);
+      } catch {
+        // ignore
+      }
+    });
+  },
+  setPrintColorMode: (printColorMode) => set({ printColorMode }),
+  setLetterShortcutsEnabled: (letterShortcutsEnabled) => set({ letterShortcutsEnabled }),
+
+  updateByok: (patch) =>
+    set((state) => {
+      const next: ByokConfig = { ...state.byok, ...patch };
+      // Re-verification is mandatory whenever the endpoint's identity moved on, even if
+      // the caller passed `verified: true` along with the change.
+      if (next.verified && next.verifiedFingerprint !== byokFingerprint(next)) {
+        next.verified = false;
+        next.verifiedAt = undefined;
+        next.verifiedFingerprint = undefined;
+      }
+      try {
+        localStorage.setItem(BYOK_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Private browsing / quota — the key simply does not survive this tab.
+      }
+      return { byok: next };
+    }),
+
+  markByokVerified: () =>
+    set((state) => {
+      const next: ByokConfig = {
+        ...state.byok,
+        verified: true,
+        verifiedAt: Date.now(),
+        verifiedFingerprint: byokFingerprint(state.byok),
+      };
+      try {
+        localStorage.setItem(BYOK_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return { byok: next };
+    }),
+
+  hydrateByokFromStorage: () => {
+    try {
+      const raw = localStorage.getItem(BYOK_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<ByokConfig>;
+        set((state) => {
+          const merged: ByokConfig = { ...state.byok, ...parsed, roleOverrides: parsed.roleOverrides ?? {} };
+          // A stored `verified` flag only counts if it still describes this exact endpoint.
+          if (!isByokVerified(merged)) {
+            merged.verified = false;
+            merged.verifiedAt = undefined;
+            merged.verifiedFingerprint = undefined;
+          }
+          return { byok: merged };
+        });
+      }
+      const savedPrinter = localStorage.getItem(PRINTER_STORAGE_KEY);
+      if (savedPrinter) get().setPrinterById(savedPrinter);
+      const rawSettings = localStorage.getItem(SETTINGS_STORAGE_KEY);
+      if (rawSettings) {
+        const parsed = JSON.parse(rawSettings) as { navPreset?: CadNavPreset; unitSystem?: "metric" | "imperial" };
+        set((state) => ({
+          navPreset: parsed.navPreset ?? state.navPreset,
+          unitSystem: parsed.unitSystem ?? state.unitSystem,
+        }));
+      }
+    } catch {
+      // ignore
+    }
+  },
+
+  setComparingVersion: (comparingVersion) => set({ comparingVersion }),
+  restoreVersion: (v) =>
+    set((state) => {
+      const snap = state.versions.find((s) => s.version === v);
+      if (!snap) return state;
+      return {
+        params: { ...snap.params },
+        suppressedFeatures: { ...snap.suppressedFeatures },
+        activeVersion: v,
+        comparingVersion: null,
+      };
+    }),
+
+  setTryItScene: (tryItSceneId) => {
+    const st = get();
+    // Only reachable from inside the workbench, where the definitions are already resolved.
+    const all = peekShowcaseAssemblies();
+    const def = all?.[st.assemblyId !== "custom" ? st.assemblyId : "phone-stand"];
+    const scene = def?.tryItScenes.find((s) => s.id === tryItSceneId) ?? def?.tryItScenes[0];
+    if (!scene) {
+      set({ tryItSceneId, tryItPlaying: true });
+      return;
+    }
+    set({
+      tryItSceneId: scene.id,
+      tryItPlaying: true,
+      tryItSliderValue: scene.sliderDefault ?? st.tryItSliderValue,
+      tryItReadoutText: scene.expectedPassText,
+    });
+  },
+  setTryItPlaying: (tryItPlaying) => set({ tryItPlaying }),
+  setTryItMuted: (tryItMuted) => set({ tryItMuted }),
+  setTryItInteractMode: (tryItInteractMode) => set({ tryItInteractMode }),
+  setTryItSliderValue: (tryItSliderValue) => set({ tryItSliderValue }),
+  setTryItWinterLighting: (tryItWinterLighting) => set({ tryItWinterLighting }),
+  setTryItReadoutText: (tryItReadoutText) => set({ tryItReadoutText }),
+
+  setBuildDrawerTab: (buildDrawerTab) => set({ buildDrawerTab }),
+  setBuildViewBed: (buildViewBed) => set({ buildViewBed }),
+  setBuildStepIndex: (buildStepIndex) => set({ buildStepIndex, buildProgress: 0 }),
+  setBuildPlaying: (buildPlaying) => set({ buildPlaying }),
+  setBuildProgress: (buildProgress) => set({ buildProgress: Math.max(0, Math.min(1, buildProgress)) }),
+  setBuildMuted: (buildMuted) => set({ buildMuted }),
+  setPrintAnalysis: (printPlacements, printPlateCount, printWarnings) =>
+    set({ printPlacements, printPlateCount, printWarnings }),
+  setOverlapHits: (overlapHits) => set({ overlapHits }),
+
+  setLimitGuard: (patch) => set((state) => ({ limitGuard: { ...state.limitGuard, ...patch } })),
+
+  /**
+   * Narrows every slider that failed a bound to the widest value the kernel proved builds.
+   *
+   * Clamping the live value as well matters: a parameter can already sit outside its new
+   * safe window (the user dragged there before the sweep finished), and leaving it there
+   * would keep the broken geometry on screen while the slider claimed to be in range.
+   */
+  clampSafeBounds: () => {
+    const st = get();
+    const risky = st.limitGuard.results.filter((r) => !r.minOk || !r.maxOk);
+    if (risky.length === 0) return;
+
+    const byKey = new Map(risky.map((r) => [r.key, r]));
+    const paramDefs = st.paramDefs.map((def) => {
+      const r = byKey.get(def.key);
+      if (!r) return def;
+      return {
+        ...def,
+        min: r.minOk ? def.min : Math.min(r.safeMin, def.max),
+        max: r.maxOk ? def.max : Math.max(r.safeMax, def.min),
+      };
+    });
+
+    const params = { ...st.params };
+    for (const def of paramDefs) {
+      const v = params[def.key];
+      if (typeof v === "number") params[def.key] = Math.min(def.max, Math.max(def.min, v));
+    }
+
+    set({
+      paramDefs,
+      params,
+      limitGuard: {
+        ...st.limitGuard,
+        passedCount: st.limitGuard.testedCount,
+        results: st.limitGuard.results.map((r) => ({ ...r, minOk: true, maxOk: true })),
+      },
+    });
+    get().showToast(`Clamped ${risky.length} slider${risky.length === 1 ? "" : "s"} to verified safe bounds`);
+  },
+
+  setShowReferenceParts: (showReferenceParts) => set({ showReferenceParts }),
+
+  setFeatureSteps: (featureSteps) =>
+    set((state) => ({
+      featureSteps,
+      // A fresh build reveals the finished model; only an explicit scrub hides steps again.
+      timelineStep: state.timelinePlaying ? Math.min(state.timelineStep, featureSteps.length) : featureSteps.length,
+    })),
+  setTimelineOpen: (timelineOpen) => set({ timelineOpen }),
+  setTimelinePlaying: (timelinePlaying) =>
+    set((state) => ({
+      timelinePlaying,
+      // Replaying from a complete model restarts at the first operation.
+      timelineStep:
+        timelinePlaying && state.timelineStep >= state.featureSteps.length ? 0 : state.timelineStep,
+    })),
+  setTimelineStep: (step) =>
+    set((state) => ({
+      timelineStep: Math.max(0, Math.min(state.featureSteps.length, Math.round(step))),
+    })),
+
+  setStressExaggeration: (stressExaggeration) => set({ stressExaggeration }),
+  setStressAnimate: (stressAnimate) => set({ stressAnimate }),
+  setStressLoadScale: (stressLoadScale) => set({ stressLoadScale }),
+
+  setAgentCursor: (cursor) =>
+    set((state) => ({ agentCursor: { ...state.agentCursor, ...cursor } })),
+  stopFollowingAgent: () =>
+    set((state) => ({ agentCursor: { ...state.agentCursor, following: false } })),
+
+  addChatMessage: (msg) =>
+    set((state) => ({
+      chatMessages: [
+        ...state.chatMessages,
+        {
+          ...msg,
+          id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+        },
+      ],
+    })),
+
+  answerQuestionCard: (msgId, questionId, optionId, customAnswer) =>
+    set((state) => ({
+      chatMessages: state.chatMessages.map((m) => {
+        if (m.id !== msgId || !m.questions) return m;
+        return {
+          ...m,
+          questions: m.questions.map((q) =>
+            q.id === questionId ? { ...q, selectedOptionId: optionId, customAnswer } : q,
+          ),
+        };
+      }),
+    })),
+
+  submitQuestionCard: (msgId) => {
+    const st = get();
+    const msg = st.chatMessages.find((m) => m.id === msgId);
+    if (!msg?.questions) return;
+    const patch: Record<string, number> = {};
+    for (const q of msg.questions) {
+      const opt = q.options.find((o) => o.id === q.selectedOptionId);
+      if (opt?.paramPatch) Object.assign(patch, opt.paramPatch);
+    }
+    set((state) => ({
+      chatMessages: state.chatMessages.map((m) =>
+        m.id === msgId ? { ...m, questionsSubmitted: true } : m,
+      ),
+    }));
+    if (Object.keys(patch).length > 0) {
+      get().patchParams(patch, "Applied engineering questionnaire preferences");
+      get().showToast("Updated parameters from your preferences");
+    }
+  },
+
+  setChatBusy: (chatBusy, chatStatusText = null) => set({ chatBusy, chatStatusText }),
+}));

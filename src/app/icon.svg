@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
+  <title>open3dbuilds</title>
+  <rect width="24" height="24" rx="5" fill="#faf9f5"/>
+  <g transform="translate(1.6 1.6) scale(0.8667)">
+    <path d="M12 2.4 21 7.6 12 12.8 3 7.6Z" fill="#2563eb"/>
+    <path d="M3 7.6 12 12.8V22L3 16.8Z" fill="#16191d" fill-opacity="0.82"/>
+    <path d="M21 7.6 12 12.8V22l9-5.2Z" fill="#d97757"/>
+    <path d="M12 2.4 21 7.6v9.2L12 22l-9-5.2V7.6Z" fill="none" stroke="#16191d" stroke-opacity="0.35" stroke-width="0.9" stroke-linejoin="round"/>
+  </g>
+</svg>

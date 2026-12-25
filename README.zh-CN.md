@@ -1,0 +1,336 @@
+<div align="center"><a name="readme-top"></a>
+
+<a href="https://open3dbuilds.com"><img src="docs/media/logo.svg" width="104" height="104" alt="open3dbuilds"></a>
+
+# open3dbuilds
+
+### 一句话描述，生成可 3D 打印的参数化 CAD。
+
+**开源 AI 参数化 CAD、6 自由度物理沙盒与 FDM 制造工作台，全部运行在浏览器里。**<br/>
+几何由 Replicad（OpenCASCADE）+ Manifold-3D 的 WebAssembly 内核实打实算出来，<br/>
+在 MuJoCo 里做物理验证，对照 28 台真实打印机检查，再导出 3MF、STL、STEP AP242、1:1 模板或离线工具包。
+
+[![License: MIT](https://img.shields.io/badge/license-MIT-16191d?style=flat)](LICENSE)
+[![Next.js 15](https://img.shields.io/badge/Next.js-15-16191d?style=flat&logo=next.js&logoColor=white)](https://nextjs.org)
+[![Three.js / R3F](https://img.shields.io/badge/Three.js-R3F-2563eb?style=flat&logo=threedotjs&logoColor=white)](https://threejs.org)
+[![Replicad + Manifold-3D](https://img.shields.io/badge/CAD-Replicad_%2B_Manifold--3D-d97757?style=flat)](https://replicad.xyz)
+[![MuJoCo WASM](https://img.shields.io/badge/Physics-MuJoCo_WASM-16191d?style=flat)](https://mujoco.org)
+[![18 AI Providers](https://img.shields.io/badge/AI_Providers-18_BYOK-2563eb?style=flat)](#2-byok-ai-配置18-家服务商)
+[![No account](https://img.shields.io/badge/account-not_required-10a122?style=flat)](#1-快速开始)
+
+**[在线体验](https://open3dbuilds.com)** &nbsp;·&nbsp; **[快速开始](#1-快速开始)** &nbsp;·&nbsp; **[BYOK 配置](#2-byok-ai-配置18-家服务商)** &nbsp;·&nbsp; **[图解流程](#3-图解完整流程)** &nbsp;·&nbsp; **[架构](#4-架构与技术栈)** &nbsp;·&nbsp; [English](README.md) · **简体中文**
+
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fopen3dbuilds%2Fopen3dbuilds&project-name=open3dbuilds&repository-name=open3dbuilds)
+
+<br/>
+
+<img src="docs/media/home-screen.webp" width="880" alt="open3dbuilds 首页：一个提示词输入框和四个工程范例">
+
+</div>
+
+---
+
+## 这是什么
+
+用一句话描述一个零件，得到的是**真正的参数化实体**——不是网格团，也不是渲染图。几何由在浏览器里以
+WebAssembly 运行的真实 B-Rep 内核求解，因此每个实体都水密、每个尺寸都是毫米、每份导出都能直接拿去制造。
+
+它和常见的「AI 3D」演示有三点不同：
+
+**它是真 CAD。** 布尔、倒角和螺纹由 Replicad（OpenCASCADE）与 Manifold-3D 完成。零件带有命名面、清晰的
+CAD 边、特征时间线和可拖动的参数。螺旋螺纹就是真的螺旋螺纹，不是贴图。
+
+**密钥永远不离开你的设备。** 没有账号，服务端不存任何东西。你自带 18 家服务商之一的 API Key，它保存在浏览器
+的本地存储里，只作为请求头随单次调用转发给上游，用完即弃。所有不需要模型的功能——范例、滑块、物理、打印检查、
+全部导出、全部导入——**完全不需要密钥**。
+
+**它一路做到工作台。** 对照 28 台真实打印机的热床与切片软件禁入区做打印检查，逐层 CoreXY 打印预览，
+带各向异性 Z 层间屈服的名义 FDM 应力估算，1:1 可打印模板，以及一份没有网络、没有 CAD 软件的人也能直接
+打开并照着做出来的 `kit.zip`。
+
+---
+
+## 目录
+
+1. [快速开始](#1-快速开始)
+2. [BYOK AI 配置（18 家服务商）](#2-byok-ai-配置18-家服务商)
+3. [图解完整流程](#3-图解完整流程)
+4. [架构与技术栈](#4-架构与技术栈)
+5. [导入与导出格式](#5-导入与导出格式)
+6. [Agent 技能与 MCP 服务](#6-agent-技能与-mcp-服务)
+7. [参与贡献](#7-参与贡献)
+8. [许可证](#8-许可证)
+
+---
+
+## 1. 快速开始
+
+需要 Node 20+ 和 pnpm。不需要数据库，不需要 API Key，不需要注册。
+
+```bash
+git clone https://github.com/open3dbuilds/open3dbuilds.git
+cd open3dbuilds
+pnpm install          # postinstall 会把 CAD WASM 内核复制到 public/wasm
+pnpm dev              # http://localhost:3000
+```
+
+打开后点任意一个范例，它会立刻建模——内核、物理引擎和所有导出器都跑在你自己的机器上。
+
+```bash
+pnpm typecheck        # tsc --noEmit
+pnpm build            # 先复制 WASM，再执行 Next.js 生产构建
+pnpm start            # 启动生产构建
+```
+
+部署到 Vercel 零配置即可：应用不往磁盘写任何东西，在只读的 Serverless 文件系统上同样安全。一键部署按钮在本文
+顶部。
+
+<div align="right"><a href="#readme-top">↑ 回到顶部</a></div>
+
+---
+
+## 2. BYOK AI 配置（18 家服务商）
+
+<img src="docs/media/api-key-modal.webp" width="760" alt="API Key 弹窗，包含服务商选择、密钥输入、模型 ID 和「Test & Save」按钮">
+
+点右上角的 **API Key**，或者直接输入提示词——任何需要模型的操作都会先弹出这个窗口，把你的请求暂存住，等密钥
+测试通过的那一刻立即执行。
+
+1. 从列表里选一家服务商。
+2. 粘贴 API Key，需要的话改一下模型 ID。
+3. 点 **Test & Save**。open3dbuilds 会向该端点发一次最小的真实请求，并显示往返延迟：`Connected · 184 ms`。
+   如果密钥、Base URL 或模型 ID 有误，你当场看到服务商自己返回的错误，而不是在后面某一步悄悄失败。
+
+测试不通过就不会保存；一旦修改密钥、Base URL、协议或模型 ID，已验证状态会立即清除，过期凭据绝不会被当成有效的。
+
+| 服务商 | 协议 | 默认模型 |
+| :-- | :-- | :-- |
+| Anthropic | Anthropic | `claude-sonnet-4-5` |
+| OpenAI | OpenAI | `gpt-4o` |
+| Google Gemini | Google | `gemini-2.5-pro` |
+| DeepSeek 深度求索 | OpenAI 兼容 | `deepseek-chat` |
+| xAI Grok | OpenAI 兼容 | `grok-3` |
+| 通义千问 / 百炼 | OpenAI 兼容 | `qwen-max` |
+| Kimi / 月之暗面 | OpenAI 兼容 | `moonshot-v1-auto` |
+| 智谱 GLM | OpenAI 兼容 | `glm-4-plus` |
+| SiliconFlow 硅基流动 | OpenAI 兼容 | `deepseek-ai/DeepSeek-V3` |
+| Groq | OpenAI 兼容 | `llama-3.3-70b-versatile` |
+| Together AI | OpenAI 兼容 | `Qwen/Qwen2.5-Coder-32B-Instruct` |
+| OpenRouter | OpenAI 兼容 | `anthropic/claude-sonnet-4.5` |
+| Vercel AI Gateway | OpenAI 兼容 | `anthropic/claude-sonnet-4.5` |
+| Ollama | OpenAI 兼容 | `qwen2.5-coder:32b`，本地运行，无需密钥 |
+| LM Studio | OpenAI 兼容 | `local-model`，本地运行，无需密钥 |
+| vLLM / LiteLLM | OpenAI 兼容 | `Qwen/Qwen2.5-Coder-32B-Instruct` |
+| 自定义 OpenAI 兼容 | OpenAI | `gpt-4o`，你自己的 Base URL |
+| 自定义 Anthropic 兼容 | Anthropic | `claude-sonnet-4-5`，你自己的 Base URL |
+
+**什么留在本地。** 密钥写入 `localStorage` 的 `open3dbuilds:byok:v2`，以请求头的形式发送。服务端只在一次上游
+调用期间持有它。没有数据库，没有会话 Cookie，没有账号表——认证系统是被整个删掉的，不是被关掉的。
+
+**完全不需要密钥就能用的功能：** 全部四个范例、所有参数滑块、参数边界守卫、三维标注、测量、剖切、物理沙盒、
+28 台打印机的打印检查、装配时间线、应力测试、全部导入器，以及包括离线工具包在内的全部导出。
+
+<div align="right"><a href="#readme-top">↑ 回到顶部</a></div>
+
+---
+
+## 3. 图解完整流程
+
+### 3.1 从提示词、照片或范例开始
+
+首页就是一个提示词输入框加四个工程范例。输入你想要的东西，或者附上一张参考照片（在发出之前就已在你的浏览器里
+完成压缩），或者打开一个范例、从能用的几何开始改。把 STL、STEP 或 SVG 直接拖到输入框上就会打开导入器。
+
+<img src="docs/media/home-screen.webp" width="880" alt="提示词输入框，下方是四个范例卡片">
+
+### 3.2 指着模型说哪里不对
+
+<img src="docs/media/pin-to-edit.webp" width="880" alt="手机支架某个面上的三维标注，显示精确坐标与表面法线">
+
+**三维标注编辑（Pin-to-Edit）** 是最值得一试的功能。点击任意表面并输入指令，标注会记录下精确的毫米级命中点与
+朝外的面法线——`[24.23, 22.24, 63.01] mm`、`n [0.00, -0.87, 0.50]`——所以「这里的唇边抬高 2 mm」指的是某个
+零件的某个具体面，而不是一段文字描述。旋转视角时标注始终钉在几何上，模型的回复也会出现在这条标注自己的气泡里。
+
+### 3.3 Try it —— 真实物理，不是动画
+
+<img src="docs/media/try-it-desk.webp" width="880" alt="手机支架在 MuJoCo 物理沙盒的桌面上">
+
+**Try it** 把装配体连同真实质量和关节限位一起丢进 MuJoCo WASM 沙盒。你可以抓取、抛掷零件，看铰链真的转起来。
+压配太松、支撑筋太薄，都会在这里暴露，而不是在你的打印机上。
+
+### 3.4 Build it —— 你手上那台真实的打印机
+
+<img src="docs/media/build-it-printers.webp" width="880" alt="Build it 模式：零件在带禁入区的打印热床上排布">
+
+从 **28 台消费级 FDM 打印机**中选择，每台都带真实成型尺寸和切片软件禁入矩形。零件会自动以最大平面落在热床上、
+跨盘排版，并以 CoreXY 喷头轨迹逐层预览。随后的装配时间线会依次走完打印、备料、装配和收尾。
+
+### 3.5 Stress Test —— 诚实的估算，并且明说它是估算
+
+<img src="docs/media/stress-test-fea.webp" width="880" alt="应力测试模式：云图着色的零件、安全系数与变形量">
+
+每个范例都声明了真实的工况。面板会基于**当前实际建出来的几何**计算一个**名义悬臂（nominal cantilever）**
+估算——夹持点到受力点的跨距、由零件真实材料体积摊算出的截面、以及在当前壁数和填充率下实际打印出来的实心率——
+并对照 PLA 各向异性的 Z 层间屈服强度 33 MPa，而不是 XY 方向的 65 MPa。
+
+面板上写着 `Nominal cantilever`，因为它就是这个东西：工程师动手前先在纸上算的闭式校核，它会随每一根滑块变化，
+但它不是求解出来的有限元。任何要承载的设计，请让有资质的人复核。
+
+### 3.6 什么都能导入，什么都能导出
+
+<img src="docs/media/import-export-kit.webp" width="880" alt="导入的 STL 在工作台中，导出菜单已展开">
+
+支持导入 **STL、OBJ、3MF、STEP、SVG、DXF**。导入的几何会被量测成一份**几何特征摘要（Geometry Feature
+Digest）**——包围盒、体积、三角面数、是否水密、主要平面，以及检测到的孔径——这份摘要会附在对话里，于是你可以
+直接要求修改一个并非你设计的零件。
+
+<div align="right"><a href="#readme-top">↑ 回到顶部</a></div>
+
+---
+
+## 4. 架构与技术栈
+
+```
+浏览器主线程                     Web Worker                      Edge / Serverless
+─────────────────────          ────────────────────            ─────────────────────
+React 19 + R3F 视口      ◄──►  cad-kernel.worker               /api/chat
+Zustand 工作台 store           ├─ Replicad（OpenCASCADE WASM）  /api/sketch
+next/dynamic 代码分割          ├─ Manifold-3D WASM 布尔运算     /api/cad-author
+localStorage BYOK 配置         ├─ 内容寻址 DAG 缓存              /api/vision/*
+                               ├─ STEP 导入                     /api/providers/test
+                               └─ 参数边界守卫模糊测试            /api/keys/validate
+                               overlap.worker  （干涉检查）       /api/bridge/session
+                               printcheck.worker（热床适配）      ── 无状态、零磁盘写入
+                               mujoco.worker   （6 自由度物理）
+```
+
+| 层 | 选型 | 原因 |
+| :-- | :-- | :-- |
+| 框架 | Next.js 15 App Router、React 19、TypeScript 5.8 | 首页用服务端组件保持轻量，工作台用客户端孤岛 |
+| 几何 | Replicad（OpenCASCADE）+ Manifold-3D，均为 WASM | 真 B-Rep 内核负责倒角、螺纹与 STEP；快速网格内核负责布尔 |
+| 视口 | three.js + `@react-three/fiber` + `drei` | 影棚级着色，并带自适应画质调度 |
+| 物理 | MuJoCo WASM | 真实接触动力学与关节，不是补间动画 |
+| 状态 | Zustand 5 | 单一 store，无 Provider 树，版本历史可直接快照 |
+| 样式 | Tailwind CSS v4 | 无运行时，无主题对象 |
+| AI | Vercel AI SDK v5 | 用一套接口覆盖三种传输协议 |
+
+**性能。** 首页的 First Load JS 为 **125 kB**，且不创建任何 WebGL 上下文。CAD 内核、物理引擎、打印机库、
+范例几何和所有弹窗都做了代码分割，只在真正需要时才加载。
+
+<div align="right"><a href="#readme-top">↑ 回到顶部</a></div>
+
+---
+
+## 5. 导入与导出格式
+
+### 导入
+
+| 格式 | 说明 |
+| :-- | :-- |
+| **STL**（`.stl`） | 二进制与 ASCII，按毫米读取 |
+| **OBJ**（`.obj`） | `o` / `g` 分组会拆成独立实体 |
+| **3MF**（`.3mf`） | 核心规范，并遵循文件自己声明的单位 |
+| **STEP / STP** | 在内核 Worker 中经 OpenCASCADE 读取真实 B-Rep |
+| **SVG**（`.svg`） | 闭合轮廓按真实宽度标定后拉伸，孔洞绕向自动处理 |
+| **DXF**（`.dxf`） | `LWPOLYLINE` / `POLYLINE` / `LINE` / `CIRCLE` / `ARC`，本身即真实单位 |
+
+所有导入器都在你的浏览器里运行，不上传任何文件。
+
+### 导出
+
+| 格式 | 面向 | 说明 |
+| :-- | :-- | :-- |
+| **3MF**（`.3mf`） | 拓竹 Studio · OrcaSlicer · PrusaSlicer · Cura | 多盘排版，逐零件写入壁数、填充率与层高 |
+| **二进制 STL**（`.stl`） | 任意切片软件 | 所选单位制下的水密网格 |
+| **车间 ZIP**（`.zip`） | 打印农场与加工厂 | 每种零件一个去重压平后的 STL，外加物料清单 |
+| **STEP AP242**（`.step`） | SolidWorks · Fusion 360 · FreeCAD | ISO 10303-21 实体交换格式 |
+| **1:1 模板**（`.svg`） | 打印到纸上画线 | 实际尺寸轮廓、带直径标注的孔十字线、零件标签，以及一个 50 mm 校准方块 |
+| **离线工具包**（`-kit.zip`） | 任何人，任何地方 | 见下 |
+
+### 离线工具包
+
+`<project>-kit.zip` 里是把东西做出来所需的一切，而打开它什么都不需要：
+
+```
+index.html                 自包含的 3D 查看器——旋转、缩放、爆炸视图、零件列表、
+                           装配步骤。零依赖、零 CDN 请求，双击用 file:// 就能打开。
+files/parts/*.stl          每个零件一个可打印 STL，已压平到热床
+files/plate-01.3mf         已写入打印参数的切片盘
+files/assembly.step        供下游 CAD 使用的 AP242 B-Rep
+files/template-1to1.svg    实际尺寸画线模板
+files/make.md              打印参数表、物料清单、装配顺序
+```
+
+把它发给一个没有账号、没有 CAD 软件、没有网络的人，对方照样能在三维里看到模型，并把它做出来。
+
+<div align="right"><a href="#readme-top">↑ 回到顶部</a></div>
+
+---
+
+## 6. Agent 技能与 MCP 服务
+
+`packages/agent-skill/` 让编码 Agent 驱动本地运行的工作台——把几何推进实时三维视口、读取你在模型上留下的
+标注、并逐条回复。零依赖，Node 18+。
+
+```bash
+# 作为 MCP 服务注册
+claude mcp add open3dbuilds -- node packages/agent-skill/scripts/mcp-server.mjs
+
+# 或者直接用命令行
+node packages/agent-skill/scripts/open3dbuilds-cli.mjs status
+SESSION=$(node packages/agent-skill/scripts/open3dbuilds-cli.mjs open --title "Bracket v1")
+node packages/agent-skill/scripts/open3dbuilds-cli.mjs push --id "$SESSION" --file spec.json
+node packages/agent-skill/scripts/open3dbuilds-cli.mjs notes --id "$SESSION" --open-only
+```
+
+这座桥**只走 localhost**：除非运维方显式设置 `OPEN3DBUILDS_ALLOW_PUBLIC_BRIDGE=1`，否则
+`/api/bridge/session` 对任何非回环主机一律返回 403；会话只存在于进程内存中，不写磁盘。详见
+[`packages/agent-skill/README.md`](packages/agent-skill/README.md)。
+
+<div align="right"><a href="#readme-top">↑ 回到顶部</a></div>
+
+---
+
+## 7. 参与贡献
+
+非常欢迎贡献——CAD 内核改进、新的参数化装配体、打印机配置、导入器、服务商适配器都可以。
+
+1. Fork 并开分支：`git checkout -b feat/your-feature`
+2. 本地开发：`pnpm install && pnpm dev`
+3. 提 PR 前先验证：`pnpm typecheck && pnpm build`
+4. 提一个聚焦的 Pull Request；涉及视口或界面改动的，请附上前后对比截图。
+
+动手前请先读 [`ARCHITECTURE.md`](ARCHITECTURE.md)，了解模块边界。
+Bug 反馈和功能建议请提到
+[Issues](https://github.com/open3dbuilds/open3dbuilds/issues)。
+
+### 关于诚实的一点说明
+
+这个项目会把工程数字摆在界面上——质量、安全系数、变形量、配合间隙。每一个数字都必须由屏幕上当前的几何算出来；
+凡是近似的，就必须在它出现的那个界面里说清楚它是近似的。一个看起来很像那么回事、实际上是写死常数的数字，在这里
+算 Bug，不算占位符。
+
+<div align="right"><a href="#readme-top">↑ 回到顶部</a></div>
+
+---
+
+## 8. 许可证
+
+基于 **[MIT License](LICENSE)** 发布。
+
+<div align="center">
+
+**[open3dbuilds.com](https://open3dbuilds.com)** &nbsp;·&nbsp;
+**[GitHub](https://github.com/open3dbuilds/open3dbuilds)** &nbsp;·&nbsp;
+**[Issues](https://github.com/open3dbuilds/open3dbuilds/issues)**
+
+<a href="https://star-history.com/#open3dbuilds/open3dbuilds&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=open3dbuilds/open3dbuilds&type=Date&theme=dark">
+    <img src="https://api.star-history.com/svg?repos=open3dbuilds/open3dbuilds&type=Date" width="620" alt="open3dbuilds star history">
+  </picture>
+</a>
+
+</div>
+
+<div align="right"><a href="#readme-top">↑ 回到顶部</a></div>

@@ -1,0 +1,133 @@
+// Stateless Multi-Provider Model Router (Vercel AI SDK v5).
+//
+// There is exactly one credential source: the ephemeral BYOK headers the browser attaches
+// to each request. Nothing is read from a cookie, a session, a vault or disk, so every
+// route in this app is pure and safe to run on a serverless runtime with no writable
+// filesystem. Keys are used to construct a client and are never logged.
+
+import { createAnthropic } from "@ai-sdk/anthropic";
+import { createOpenAI } from "@ai-sdk/openai";
+import { createGoogleGenerativeAI } from "@ai-sdk/google";
+import type { LanguageModel } from "ai";
+import type { AgentRole, ProviderProtocol } from "./byok";
+
+export type { AgentRole, ProviderProtocol };
+
+/** The verified endpoint, reconstructed from one request's headers. */
+export interface ByokHeaderConfig {
+  protocol: ProviderProtocol;
+  apiKey: string;
+  baseUrl: string;
+  modelId: string;
+  supportsVision: boolean;
+  /** Per-role model override on the same endpoint. */
+  overrides?: Partial<Record<AgentRole, string>>;
+}
+
+export interface ResolvedModel {
+  model: LanguageModel;
+  provider: string;
+  modelId: string;
+  supportsVision: boolean;
+  source: "byok_header";
+}
+
+const DEFAULT_BASE_URL: Record<ProviderProtocol, string> = {
+  openai: "https://api.openai.com/v1",
+  anthropic: "https://api.anthropic.com/v1",
+  google: "https://generativelanguage.googleapis.com/v1beta",
+};
+
+function createLanguageModelForProvider(
+  protocol: ProviderProtocol,
+  apiKey: string,
+  baseUrl: string,
+  modelId: string,
+): LanguageModel {
+  // Local runtimes (Ollama, LM Studio, vLLM) accept any bearer token; the SDK still wants one.
+  const effectiveKey = apiKey.trim() || "local-key";
+  const cleanUrl = baseUrl.trim().replace(/\/+$/, "");
+
+  if (protocol === "anthropic") {
+    const isDefault = !cleanUrl || cleanUrl === DEFAULT_BASE_URL.anthropic;
+    const client = createAnthropic({
+      apiKey: effectiveKey,
+      ...(isDefault ? {} : { baseURL: cleanUrl }),
+    });
+    return client(modelId);
+  }
+
+  if (protocol === "google") {
+    const isDefault = !cleanUrl || cleanUrl.includes("generativelanguage.googleapis.com");
+    const client = createGoogleGenerativeAI({
+      apiKey: effectiveKey,
+      ...(isDefault ? {} : { baseURL: cleanUrl }),
+    });
+    return client(modelId);
+  }
+
+  // OpenAI & every OpenAI-compatible endpoint (DeepSeek, xAI, Qwen, Kimi, GLM, Groq,
+  // Together, SiliconFlow, OpenRouter, Vercel AI Gateway, Ollama, LM Studio, vLLM, custom).
+  // `.chat()` targets /v1/chat/completions, which all of them implement.
+  const isDefault = !cleanUrl || cleanUrl === DEFAULT_BASE_URL.openai;
+  const client = createOpenAI({
+    apiKey: effectiveKey,
+    ...(isDefault ? {} : { baseURL: cleanUrl }),
+  });
+  return client.chat(modelId);
+}
+
+function normalizeProtocol(raw: string | null | undefined): ProviderProtocol {
+  if (raw === "anthropic" || raw === "google") return raw;
+  return "openai";
+}
+
+/** Reads the verified endpoint out of one request's ephemeral BYOK headers. */
+export function extractByokFromRequest(
+  req: Request,
+  bodyMeta?: {
+    customModelId?: string;
+    customSupportsVision?: boolean;
+    overrides?: ByokHeaderConfig["overrides"];
+  },
+): ByokHeaderConfig {
+  const h = req.headers;
+  const protocol = normalizeProtocol(h.get("x-byok-protocol"));
+  return {
+    protocol,
+    apiKey: h.get("x-byok-key")?.trim() ?? "",
+    baseUrl: h.get("x-byok-base-url")?.trim() || DEFAULT_BASE_URL[protocol],
+    modelId: h.get("x-byok-model")?.trim() || bodyMeta?.customModelId?.trim() || "",
+    // Anthropic, OpenAI and Gemini are all multimodal; an OpenAI-compatible endpoint only
+    // claims vision when the client said so.
+    supportsVision:
+      protocol !== "openai" ? true : Boolean(bodyMeta?.customSupportsVision),
+    overrides: bodyMeta?.overrides,
+  };
+}
+
+/** True when this request carries a usable endpoint. */
+export function hasByokCredentials(cfg: ByokHeaderConfig): boolean {
+  return Boolean(cfg.modelId && cfg.baseUrl);
+}
+
+export function listConfiguredProviders(
+  cfg: ByokHeaderConfig,
+): Array<{ provider: string; vision: boolean; source: "byok_header" }> {
+  if (!hasByokCredentials(cfg)) return [];
+  return [{ provider: cfg.protocol, vision: cfg.supportsVision, source: "byok_header" }];
+}
+
+export function resolveModelForRole(role: AgentRole, cfg: ByokHeaderConfig): ResolvedModel {
+  if (!hasByokCredentials(cfg)) {
+    throw new Error("NO_BYOK_KEY");
+  }
+  const modelId = cfg.overrides?.[role]?.trim() || cfg.modelId;
+  return {
+    model: createLanguageModelForProvider(cfg.protocol, cfg.apiKey, cfg.baseUrl, modelId),
+    provider: cfg.protocol,
+    modelId,
+    supportsVision: cfg.supportsVision,
+    source: "byok_header",
+  };
+}

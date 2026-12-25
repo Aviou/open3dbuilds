@@ -1,0 +1,69 @@
+# open3dbuilds
+
+> Open-source AI parametric 3D CAD workbench that runs entirely in the browser. Describe a
+> part in plain language, get a real parametric solid assembly, test it under physics,
+> check it against 28 consumer FDM printers, and export 3MF, STL, STEP AP242, a 1:1
+> printable template, or a self-contained offline kit.
+
+- Live app: https://open3dbuilds.com
+- Source: https://github.com/open3dbuilds/open3dbuilds
+- License: MIT
+- Price: free, and there is nothing to buy.
+
+## How it works
+
+- **No account.** There is no sign-up, no sign-in, no password, no session cookie and no
+  database. The app writes nothing to a server.
+- **Bring your own key (BYOK).** AI features use an API key you supply. It is stored only in
+  your own browser's `localStorage`, verified once by a live test request, and then
+  forwarded on a single ephemeral request header per call. It is never logged or persisted
+  server-side.
+- **Geometry is computed locally.** The solid kernel is Replicad (OpenCASCADE) plus
+  Manifold-3D compiled to WebAssembly, running in a Web Worker in your browser. Physics is
+  MuJoCo compiled to WebAssembly. No geometry is uploaded anywhere.
+- **Works without any key.** Opening the four engineered examples, dragging parameter
+  sliders, the physics sandbox, the printer preview, the stress estimate, importing your own
+  files and every export all work with no API key and no account. Only generating or editing
+  a model with AI needs a key.
+
+## Supported AI providers
+
+18 built-in presets plus any custom OpenAI-compatible or Anthropic-compatible endpoint:
+OpenAI, Anthropic, Google Gemini, DeepSeek, xAI Grok, Qwen (DashScope/Bailian),
+Kimi/Moonshot, Zhipu GLM, SiliconFlow, Groq, Together AI, OpenRouter, Vercel AI Gateway,
+Ollama, LM Studio, vLLM/LiteLLM.
+
+## What it does
+
+- **Parametric Editor** — real dimension sliders over a feature-history solid kernel, with a
+  background Limit Guard that fuzzes every slider's build bounds so you are told where a
+  parameter stops producing valid geometry.
+- **3D Pin-to-Edit** — click any face to drop a numbered pin; the instruction you type goes
+  to the model together with the exact millimetre coordinate and the outward face normal, so
+  the edit lands on the side of the wall you actually pointed at.
+- **Try it** — MuJoCo WASM physics sandbox: grab, throw and spin the assembly on a
+  photorealistic desk, with real multi-body joints.
+- **Build it** — 28 consumer FDM printer profiles with their published build volumes and
+  slicer keep-out zones (for example the front-left nozzle-wipe pocket on Bambu Lab P1/X1
+  machines), multi-plate nesting, and a layer-by-layer CoreXY build preview.
+- **Stress Test** — nominal anisotropic FDM load estimate per assembly: peak bending stress,
+  deflection and safety factor against PLA's interlayer (Z) yield rather than an idealised
+  isotropic solid. It is an engineering estimate, not a certified analysis.
+- **Import** — STL (binary and ASCII), OBJ, 3MF, STEP/STP, SVG and DXF, parsed in-browser and
+  measured into a geometry feature digest (bounding box, volume, triangle count, watertight
+  status, dominant planar faces, detected bore diameters) that the AI can then modify.
+- **Export** — 3MF (Bambu Studio / OrcaSlicer / PrusaSlicer / Cura), binary STL, a
+  deduplicated per-part STL ZIP with a bill of materials, STEP AP242, a true-scale 1:1 mm SVG
+  template with a 50 mm calibration square, and `kit.zip`: a self-contained release bundle
+  whose `index.html` is a zero-dependency 3D viewer that opens from `file://` and makes no
+  network requests at all.
+- **Agent skill** — an optional zero-dependency CLI and stdio MCP server
+  (`packages/agent-skill/`) that lets Claude Code, Codex or any MCP client push models into
+  an open workbench and read back your 3D pin notes, over a strictly localhost-gated bridge.
+
+## Honest limits
+
+- The stress figures and the physics are models, not certificates. Have someone qualified
+  check any design before it is used.
+- AI generation quality depends entirely on the provider and model you bring.
+- The app needs a WebGL2 browser; it does not run headless without one.

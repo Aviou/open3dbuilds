@@ -1,0 +1,83 @@
+// Universal structured-output wrapper for Vercel AI SDK v5.
+// Uses native `generateObject` first (OpenAI / Anthropic / Google / strict JSON-schema models),
+// and gracefully falls back to `generateText` + JSON extraction + Zod validation for
+// OpenAI-compatible providers that do not support strict `json_schema` response_format
+// (e.g., DeepSeek, Ollama, vLLM, Qwen, Kimi, Zhipu, SiliconFlow, custom gateways).
+
+import { generateObject, generateText, zodSchema, type LanguageModel } from "ai";
+import type { z } from "zod";
+
+type UserPart = { type: "text"; text: string } | { type: "image"; image: string };
+type SimpleMessage = { role: "user" | "assistant" | "system"; content: string | UserPart[] };
+
+export interface StructuredObjectArgs<T extends z.ZodTypeAny> {
+  model: LanguageModel;
+  schema: T;
+  system?: string;
+  prompt?: string;
+  messages?: SimpleMessage[];
+  temperature?: number;
+}
+
+function extractJsonObject(raw: string): unknown {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : trimmed;
+  try {
+    return JSON.parse(candidate);
+  } catch {
+    const start = candidate.indexOf("{");
+    const end = candidate.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      return JSON.parse(candidate.slice(start, end + 1));
+    }
+    throw new Error("Model response did not contain a valid JSON object.");
+  }
+}
+
+export async function generateStructuredObject<T extends z.ZodTypeAny>(
+  args: StructuredObjectArgs<T>,
+): Promise<{ object: z.infer<T> }> {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const opts: any = args.messages
+      ? { model: args.model, schema: args.schema, system: args.system, messages: args.messages, temperature: args.temperature }
+      : { model: args.model, schema: args.schema, system: args.system, prompt: args.prompt ?? "", temperature: args.temperature };
+    const res = await generateObject(opts);
+    return { object: res.object as z.infer<T> };
+  } catch {
+    // Fallback for providers that reject strict `response_format: { type: "json_schema" }`
+    let jsonSchemaText = "";
+    try {
+      const wrapped = zodSchema(args.schema);
+      jsonSchemaText = JSON.stringify(wrapped.jsonSchema);
+    } catch {
+      jsonSchemaText = "";
+    }
+
+    const jsonSuffix =
+      "\n\nCRITICAL OUTPUT FORMAT: Respond with ONLY a single raw valid JSON object (no markdown fences, no prose before or after)" +
+      (jsonSchemaText ? ` strictly conforming to this JSON Schema:\n${jsonSchemaText}` : ".");
+
+    const fallbackSystem = `${args.system ?? ""}${jsonSuffix}`.trim();
+
+    const textRes = args.messages
+      ? await generateText({
+          model: args.model,
+          system: fallbackSystem,
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          messages: args.messages as any,
+          temperature: args.temperature,
+        })
+      : await generateText({
+          model: args.model,
+          system: fallbackSystem,
+          prompt: args.prompt ?? "",
+          temperature: args.temperature,
+        });
+
+    const parsed = extractJsonObject(textRes.text);
+    const validated = args.schema.parse(parsed);
+    return { object: validated as z.infer<T> };
+  }
+}
