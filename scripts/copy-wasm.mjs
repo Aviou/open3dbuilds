@@ -20,3 +20,32 @@ for (const [srcRel, destName] of copies) {
     console.warn(`[copy-wasm] Missing ${srcRel}`);
   }
 }
+
+// Apply the same React 19 deferred-unmount guard to @react-three/drei/web/Html.js via
+// copy-on-write (unlink before write so pnpm's global hardlink store is never mutated)
+// so local `next dev --turbopack` runs identically to webpack production builds.
+const dreiHtmlPath = path.join(root, "node_modules", "@react-three", "drei", "web", "Html.js");
+if (fs.existsSync(dreiHtmlPath)) {
+  try {
+    const src = fs.readFileSync(dreiHtmlPath, "utf8");
+    const oldCreate = "const currentRoot = root.current = ReactDOM.createRoot(el);";
+    const oldCleanup = "if (target) target.removeChild(el);\n        currentRoot.unmount();";
+    if (!src.includes("__dreiPendingUnmount") && src.includes(oldCreate) && src.includes(oldCleanup)) {
+      const patched = src
+        .replace(
+          oldCreate,
+          "if (el.__dreiPendingUnmount) { clearTimeout(el.__dreiPendingUnmount); el.__dreiPendingUnmount = undefined; }\n      const currentRoot = root.current = el.__dreiRoot || (el.__dreiRoot = ReactDOM.createRoot(el));",
+        )
+        .replace(
+          oldCleanup,
+          "if (target && el.parentNode === target) target.removeChild(el);\n        el.__dreiPendingUnmount = setTimeout(() => { el.__dreiPendingUnmount = undefined; if (el.__dreiRoot === currentRoot) el.__dreiRoot = undefined; currentRoot.unmount(); }, 0);",
+        );
+      const realHtml = fs.realpathSync(dreiHtmlPath);
+      fs.unlinkSync(realHtml);
+      fs.writeFileSync(realHtml, patched, "utf8");
+      console.log("[copy-wasm] Applied React 19 deferred-unmount guard to @react-three/drei/web/Html.js");
+    }
+  } catch (err) {
+    console.warn("[copy-wasm] Skipped drei Html.js guard (webpack loader still active):", err.message);
+  }
+}

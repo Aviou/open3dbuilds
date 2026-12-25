@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
@@ -50,6 +51,11 @@ const nextConfig: NextConfig = {
       layers: true,
     };
     if (!isServer) {
+      // React 19 deferred unmount fix for @react-three/drei <Html> without pnpm lockfile patches
+      config.module.rules.push({
+        test: /@react-three[\\/]drei[\\/]web[\\/]Html\.js$/,
+        use: [{ loader: path.join(process.cwd(), "scripts/drei-html-loader.cjs") }],
+      });
       // Strip node: scheme imports from Emscripten WASM loaders (manifold-3d, mujoco-js)
       config.plugins.push(
         new webpack.NormalModuleReplacementPlugin(/^node:/, (resource: { request: string }) => {
