@@ -36,6 +36,24 @@ import { translateKernelError } from "@/lib/kernel/error-translator";
 
 const dagCache = new ContentAddressedDagCache<PackedPartMesh>(256 * 1024 * 1024);
 
+const WASM_CDN_URLS = {
+  manifold: "https://cdn.jsdelivr.net/npm/manifold-3d@3.5.5/manifold.wasm",
+  replicad: "https://cdn.jsdelivr.net/npm/replicad-opencascadejs@0.20.2/src/replicad_single.wasm",
+} as const;
+
+const WASM_LOCAL_URLS = {
+  manifold: "/wasm/manifold.wasm",
+  replicad: "/wasm/replicad_single.wasm",
+} as const;
+
+function wasmCandidates(kind: "manifold" | "replicad"): string[] {
+  const host = typeof self !== "undefined" && self.location ? self.location.hostname : "";
+  const isLocal = host === "localhost" || host === "127.0.0.1" || host === "[::1]";
+  const forceLocal = process.env.NEXT_PUBLIC_WASM_CDN === "local";
+  if (isLocal || forceLocal) return [WASM_LOCAL_URLS[kind]];
+  return [WASM_CDN_URLS[kind], WASM_LOCAL_URLS[kind]];
+}
+
 let manifoldApi: ManifoldApi | null = null;
 let manifoldLoading: Promise<ManifoldApi | null> | null = null;
 let replicadReady = false;
@@ -48,12 +66,17 @@ async function ensureManifoldWasm(): Promise<ManifoldApi | null> {
     try {
       const mod = await import("manifold-3d");
       const factory = (mod as unknown as { default: (opts: { locateFile: () => string }) => Promise<ManifoldApi & { setup?: () => void }> }).default;
-      const wasm = await factory({
-        locateFile: () => "/wasm/manifold.wasm",
-      });
-      if (typeof wasm.setup === "function") wasm.setup();
-      manifoldApi = wasm;
-      return manifoldApi;
+      for (const url of wasmCandidates("manifold")) {
+        try {
+          const wasm = await factory({ locateFile: () => url });
+          if (typeof wasm.setup === "function") wasm.setup();
+          manifoldApi = wasm;
+          return manifoldApi;
+        } catch {
+          // Try next candidate (e.g. local /wasm fallback if CDN is blocked)
+        }
+      }
+      return null;
     } catch {
       return null;
     }
@@ -64,12 +87,18 @@ async function ensureManifoldWasm(): Promise<ManifoldApi | null> {
 
 // Kick off background lazy probe for Replicad WASM availability without blocking first render
 async function probeReplicadWasm(): Promise<void> {
-  try {
-    const res = await fetch("/wasm/replicad_single.wasm", { method: "HEAD" });
-    if (res.ok) replicadReady = true;
-  } catch {
-    replicadReady = false;
+  for (const url of wasmCandidates("replicad")) {
+    try {
+      const res = await fetch(url, { method: "HEAD" });
+      if (res.ok) {
+        replicadReady = true;
+        return;
+      }
+    } catch {
+      // Try next candidate
+    }
   }
+  replicadReady = false;
 }
 
 void probeReplicadWasm();
@@ -234,7 +263,17 @@ async function handleStepImport(req: StepImportRequest): Promise<void> {
     const factory = (ocModule as unknown as {
       default: (opts: { locateFile: () => string }) => Promise<unknown>;
     }).default;
-    const oc = await factory({ locateFile: () => "/wasm/replicad_single.wasm" });
+    let oc: unknown = null;
+    let lastOcErr: unknown = null;
+    for (const url of wasmCandidates("replicad")) {
+      try {
+        oc = await factory({ locateFile: () => url });
+        break;
+      } catch (err) {
+        lastOcErr = err;
+      }
+    }
+    if (!oc) throw lastOcErr ?? new Error("Failed to load OpenCASCADE WebAssembly binary.");
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     replicad.setOC(oc as any);
     replicadReady = true;

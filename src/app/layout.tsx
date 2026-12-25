@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Script from "next/script";
 import { Inter, JetBrains_Mono } from "next/font/google";
 import { GITHUB_REPO_URL, SITE_URL } from "@/lib/links";
 import "./globals.css";
@@ -123,6 +124,14 @@ export default function RootLayout({
           // Static, author-controlled JSON with no interpolated input.
           dangerouslySetInnerHTML={{ __html: JSON.stringify(SOFTWARE_APPLICATION_JSON_LD) }}
         />
+        {process.env.UMAMI_UPSTREAM_URL?.trim() && process.env.UMAMI_WEBSITE_ID?.trim() ? (
+          <Script
+            src="/metrics/script.js"
+            data-website-id={process.env.UMAMI_WEBSITE_ID.trim()}
+            data-host-url="/metrics"
+            strategy="afterInteractive"
+          />
+        ) : null}
       </body>
     </html>
   );

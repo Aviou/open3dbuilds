@@ -7,6 +7,14 @@ const nextConfig: NextConfig = {
   images: {
     formats: ["image/avif", "image/webp"],
   },
+  async rewrites() {
+    const umamiUpstream = process.env.UMAMI_UPSTREAM_URL?.trim().replace(/\/+$/, "");
+    if (!umamiUpstream) return [];
+    return [
+      { source: "/metrics/script.js", destination: `${umamiUpstream}/script.js` },
+      { source: "/metrics/api/send", destination: `${umamiUpstream}/api/send` },
+    ];
+  },
   async headers() {
     return [
       {
