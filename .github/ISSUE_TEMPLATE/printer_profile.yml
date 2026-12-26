@@ -1,0 +1,31 @@
+name: Request a 3D Printer Profile
+description: Add a consumer or prosumer FDM printer (bed volume + slicer keep-out zones) to Build it
+title: "[Printer]: "
+labels: ["printer-profile", "good first issue"]
+body:
+  - type: input
+    id: brand_model
+    attributes:
+      label: Brand & Model
+      placeholder: "e.g., Prusa MK4S / Bambu Lab A1 / Voron 2.4 350"
+    validations:
+      required: true
+  - type: input
+    id: bed
+    attributes:
+      label: Usable Build Volume (X × Y × Z in mm)
+      placeholder: "e.g., 256 x 256 x 250"
+    validations:
+      required: true
+  - type: input
+    id: keepout
+    attributes:
+      label: Slicer Keep-Out / Exclusion Zones (optional)
+      placeholder: "e.g., Front-left cutter zone [0, 0, 18, 28] mm, or None"
+  - type: input
+    id: source
+    attributes:
+      label: Official Manufacturer Spec URL
+      placeholder: "https://..."
+    validations:
+      required: true

@@ -6,10 +6,11 @@
 
 ### Design 3D-printable CAD from a prompt.
 
-**Open-source AI parametric CAD, 6-DOF physics sandbox, and FDM manufacturing studio — all in your browser.**<br/>
+**Open-source, model-agnostic alternative to Claude 3D Builds — AI parametric CAD, 6-DOF physics sandbox, and FDM manufacturing studio in your browser.**<br/>
 Real solid geometry from Replicad (OpenCASCADE) + Manifold-3D WebAssembly, tested in MuJoCo,<br/>
 checked against 28 real printers, and exported as 3MF, STL, STEP AP242, 1:1 templates or an offline kit.
 
+[![CI](https://github.com/open3dbuilds/open3dbuilds/actions/workflows/ci.yml/badge.svg)](https://github.com/open3dbuilds/open3dbuilds/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-16191d?style=flat)](LICENSE)
 [![Next.js 15](https://img.shields.io/badge/Next.js-15-16191d?style=flat&logo=next.js&logoColor=white)](https://nextjs.org)
 [![Three.js / R3F](https://img.shields.io/badge/Three.js-R3F-2563eb?style=flat&logo=threedotjs&logoColor=white)](https://threejs.org)
@@ -24,7 +25,9 @@ checked against 28 real printers, and exported as 3MF, STL, STEP AP242, 1:1 temp
 
 <br/>
 
-<img src="docs/media/home-screen.webp" width="880" alt="open3dbuilds home screen: a prompt box and four engineered examples">
+<a href="https://open3dbuilds.com"><img src="public/og-image.png" width="880" alt="open3dbuilds — open-source AI parametric 3D CAD workbench"></a>
+
+<sub>[▶ Watch the 20-second silent feature reel (MP4)](docs/media/showcase.mp4?raw=true) &nbsp;·&nbsp; Independent open-source project, not affiliated with Anthropic.</sub>
 
 </div>
 
@@ -51,6 +54,24 @@ sliders, physics, print checks, every export, every importer — works with **no
 keep-out zones, a layer-by-layer CoreXY build preview, a nominal FDM stress estimate with anisotropic
 Z-interlayer yield, 1:1 printable templates, and a `kit.zip` someone with no internet and no CAD seat can
 open and build from.
+
+---
+
+## How it compares
+
+| Capability | **open3dbuilds** | Claude 3D Builds | Text-to-CAD | Sculta |
+| --- | :---: | :---: | :---: | :---: |
+| **Open source & self-hostable** | **MIT** | Closed | Open | Open |
+| **Zero-install browser workbench** | **Yes** (`open3dbuilds.com`) | Yes (web) | CLI / API | Desktop / CLI |
+| **Model-agnostic BYOK (18+ providers & Ollama)** | **Yes (browser-only)** | Single vendor | Single vendor | Local / API |
+| **No account / no server-side key storage** | **Yes** | Account required | Account / key | Local |
+| **Real B-Rep parametric solid kernel** | **Replicad + Manifold WASM** | Yes | Yes | Mesh / B-Rep |
+| **3D Pin-to-Edit (`[x,y,z]` + face normal)** | **Yes** | Chat only | No | No |
+| **Live 6-DOF MuJoCo physics sandbox** | **Yes** | Yes | No | No |
+| **28 FDM printers + slicer keep-out zones** | **Yes** | Basic | No | Basic |
+| **Direct import (`STL / OBJ / 3MF / STEP / SVG / DXF`)** | **Yes** | Limited | No | Partial |
+| **1:1 printable SVG templates & offline `kit.zip`** | **Yes** (`file://` viewer) | No | No | No |
+| **Optional Claude Code / Codex Skill & MCP bridge** | **Yes** (`packages/agent-skill`) | No | Skill only | No |
 
 ---
 

@@ -1,0 +1,12 @@
+# Keep GitHub Linguist focused on TypeScript application code
+docs/** linguist-documentation
+public/** linguist-vendored
+scripts/** linguist-generated=false
+packages/agent-skill/SKILL.md linguist-documentation
+*.svg linguist-generated
+*.webp binary
+*.png binary
+*.jpg binary
+*.hdr binary
+*.wasm binary
+*.mp4 binary

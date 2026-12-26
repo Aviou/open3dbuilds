@@ -6,10 +6,11 @@
 
 ### 一句话描述，生成可 3D 打印的参数化 CAD。
 
-**开源 AI 参数化 CAD、6 自由度物理沙盒与 FDM 制造工作台，全部运行在浏览器里。**<br/>
+**开源、支持任意模型的 Claude 3D Builds 浏览器平替 —— AI 参数化 CAD、6 自由度物理沙盒与 FDM 制造工作台。**<br/>
 几何由 Replicad（OpenCASCADE）+ Manifold-3D 的 WebAssembly 内核实打实算出来，<br/>
 在 MuJoCo 里做物理验证，对照 28 台真实打印机检查，再导出 3MF、STL、STEP AP242、1:1 模板或离线工具包。
 
+[![CI](https://github.com/open3dbuilds/open3dbuilds/actions/workflows/ci.yml/badge.svg)](https://github.com/open3dbuilds/open3dbuilds/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-16191d?style=flat)](LICENSE)
 [![Next.js 15](https://img.shields.io/badge/Next.js-15-16191d?style=flat&logo=next.js&logoColor=white)](https://nextjs.org)
 [![Three.js / R3F](https://img.shields.io/badge/Three.js-R3F-2563eb?style=flat&logo=threedotjs&logoColor=white)](https://threejs.org)
@@ -24,7 +25,9 @@
 
 <br/>
 
-<img src="docs/media/home-screen.webp" width="880" alt="open3dbuilds 首页：一个提示词输入框和四个工程范例">
+<a href="https://open3dbuilds.com"><img src="public/og-image.png" width="880" alt="open3dbuilds — 开源 AI 参数化 3D CAD 浏览器工作台"></a>
+
+<sub>[▶ 观看 20 秒无旁白快切功能宣传片（MP4）](docs/media/showcase.mp4?raw=true) &nbsp;·&nbsp; 独立开源项目，与 Anthropic 无关。</sub>
 
 </div>
 
@@ -47,6 +50,24 @@ CAD 边、特征时间线和可拖动的参数。螺旋螺纹就是真的螺旋�
 **它一路做到工作台。** 对照 28 台真实打印机的热床与切片软件禁入区做打印检查，逐层 CoreXY 打印预览，
 带各向异性 Z 层间屈服的名义 FDM 应力估算，1:1 可打印模板，以及一份没有网络、没有 CAD 软件的人也能直接
 打开并照着做出来的 `kit.zip`。
+
+---
+
+## 横向对比
+
+| 能力维度 | **open3dbuilds** | Claude 3D Builds | Text-to-CAD | Sculta |
+| --- | :---: | :---: | :---: | :---: |
+| **开源 & 可私有部署** | **MIT 开源** | 闭源 | 开源 | 开源 |
+| **零安装浏览器工作台** | **是**（`open3dbuilds.com`） | 是（Web） | CLI / API | 桌面 / CLI |
+| **多模型 BYOK（18+ 服务商含 DeepSeek / Ollama）** | **是（纯浏览器本地）** | 单一厂商 | 单一厂商 | 本地 / API |
+| **免登录 / 服务端 0 存密钥** | **是** | 需登录账号 | 需账号/Key | 本地 |
+| **真实 B-Rep 参数化实体内核** | **Replicad + Manifold WASM** | 是 | 是 | Mesh / B-Rep |
+| **3D Pin-to-Edit（点模型带三维坐标与法线改图）** | **是** | 仅聊天 | 无 | 无 |
+| **MuJoCo 6 自由度实时物理沙盒** | **是** | 是 | 无 | 无 |
+| **28 款 FDM 打印机 + 切刀禁打区可视化** | **是** | 基础 | 无 | 基础 |
+| **直接导入改图（`STL / OBJ / 3MF / STEP / SVG / DXF`）** | **是** | 有限 | 无 | 部分 |
+| **1:1 等比打印模板 & 零联网离线 `kit.zip`** | **是**（内置 `file://` 查看器） | 无 | 无 | 无 |
+| **配套 Claude Code / Codex Skill & MCP 桥** | **是**（`packages/agent-skill`） | 无 | 仅 Skill | 无 |
 
 ---
 
