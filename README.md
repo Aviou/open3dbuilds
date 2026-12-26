@@ -25,9 +25,9 @@ checked against 28 real printers, and exported as 3MF, STL, STEP AP242, 1:1 temp
 
 <br/>
 
-<a href="https://open3dbuilds.com"><img src="public/og-image.png" width="880" alt="open3dbuilds — open-source AI parametric 3D CAD workbench"></a>
+<a href="https://open3dbuilds.com"><img src="docs/media/showcase.webp" width="880" alt="open3dbuilds — 60fps interactive walkthrough: prompt to 3D CAD, Pin-to-Edit, MuJoCo physics, 28 FDM printers, FEA & offline kit.zip"></a>
 
-<sub>[▶ Watch the 25-second 60fps interactive demo (MP4)](docs/media/showcase.mp4?raw=true) &nbsp;·&nbsp; Independent open-source project, not affiliated with Anthropic.</sub>
+<sub>[▶ Watch full 60fps WebM with soundtrack (3.1 MB)](docs/media/showcase.webm?raw=true) &nbsp;·&nbsp; Independent open-source project, not affiliated with Anthropic.</sub>
 
 </div>
 

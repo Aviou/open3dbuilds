@@ -10,3 +10,4 @@ packages/agent-skill/SKILL.md linguist-documentation
 *.hdr binary
 *.wasm binary
 *.mp4 binary
+*.webm binary
