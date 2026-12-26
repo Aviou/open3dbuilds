@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import { SHOWCASE_ASSEMBLIES } from "@/lib/kernel/showcase-assemblies";
+import { buildCustomBuildPlan } from "@/lib/kernel/custom-metadata";
 import { planetaryTrainMatrix } from "@/lib/kernel/planetary-kinematics";
 import { getTactileCadMaterial } from "@/lib/assets/material-cache";
 import { buildClock, setBuildClock } from "@/components/scenes/BuildClock";
@@ -193,6 +194,15 @@ function getKnollingSlot(assemblyId: string, bodyId: string, idx: number, isPrin
       cap_bottom: [-136, -86, 0],
     };
     return benchSlots[bodyId] ?? [((idx % 4) - 1.5) * 96, -90, 0];
+  }
+
+  if (assemblyId === "custom") {
+    const cols = isPrintPhase ? 3 : 4;
+    const pitchX = isPrintPhase ? 94 : 112;
+    const pitchY = isPrintPhase ? 82 : 96;
+    const col = idx % cols;
+    const row = Math.floor(idx / cols);
+    return [(col - (cols - 1) * 0.5) * pitchX, (0.5 - row) * pitchY, 0];
   }
 
   // 9-part Sculpted Lion Figurine neat flat knolling slots
@@ -395,6 +405,11 @@ function solveBodyMatrix(args: {
     return planetaryTrainMatrix(bodyId, progress * Math.PI * 4, assembledMat, new THREE.Matrix4());
   }
 
+  if (assemblyId === "custom") {
+    if (buildStepIndex === 0) return flatMat;
+    return lerpMatrixWithArc(flatMat, assembledMat, Math.max(0, Math.min(1, progress / 0.75)), 38);
+  }
+
   // Sculpted Lion Figurine: Pedestal+Torso → Mane+Head+Cap → Mirrored Arms.
   const step2Done = ["pedestal", "overalls", "shirt"];
   const step3Done = [...step2Done, "mane", "head", "face_details", "cap"];
@@ -427,6 +442,7 @@ function solveBodyMatrix(args: {
 export function BuildItScene3D() {
   const { camera, controls } = useThree();
   const assemblyId = useWorkbenchStore((s) => s.assemblyId);
+  const projectTitle = useWorkbenchStore((s) => s.projectTitle);
   const parts = useWorkbenchStore((s) => s.parts);
   const instances = useWorkbenchStore((s) => s.instances);
   const buildStepIndex = useWorkbenchStore((s) => s.buildStepIndex);
@@ -440,7 +456,13 @@ export function BuildItScene3D() {
   const fdmLayersEnabled = useWorkbenchStore((s) => s.fdmLayersEnabled);
   const showEdges = useWorkbenchStore((s) => s.showEdges);
 
-  const def = assemblyId !== "custom" ? SHOWCASE_ASSEMBLIES[assemblyId] : SHOWCASE_ASSEMBLIES["phone-stand"];
+  const def = useMemo(
+    () =>
+      assemblyId !== "custom"
+        ? SHOWCASE_ASSEMBLIES[assemblyId]
+        : buildCustomBuildPlan(projectTitle, parts, instances),
+    [assemblyId, projectTitle, parts, instances],
+  );
   const step = def.buildSteps[buildStepIndex] ?? def.buildSteps[0];
   const isPrintPhase = step.phase === "print";
 
@@ -910,6 +932,7 @@ function RubberFeetPress() {
 export function BuildItOverlayUI() {
   const mode = useWorkbenchStore((s) => s.mode);
   const assemblyId = useWorkbenchStore((s) => s.assemblyId);
+  const projectTitle = useWorkbenchStore((s) => s.projectTitle);
   const parts = useWorkbenchStore((s) => s.parts);
   const instances = useWorkbenchStore((s) => s.instances);
   const buildDrawerTab = useWorkbenchStore((s) => s.buildDrawerTab);
@@ -997,7 +1020,10 @@ export function BuildItOverlayUI() {
 
   if (mode !== "build_it") return null;
 
-  const def = assemblyId !== "custom" ? SHOWCASE_ASSEMBLIES[assemblyId] : SHOWCASE_ASSEMBLIES["phone-stand"];
+  const def =
+    assemblyId !== "custom"
+      ? SHOWCASE_ASSEMBLIES[assemblyId]
+      : buildCustomBuildPlan(projectTitle, parts, instances);
   const steps = def.buildSteps;
   const activeStep = steps[buildStepIndex] ?? steps[0];
   const partMap = new Map(parts.map((p) => [p.partId, p]));

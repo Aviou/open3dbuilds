@@ -562,8 +562,7 @@ function CadAssemblyGroup({
 
   const clippingPlanes = useMemo(() => (clippingPlane ? [clippingPlane] : []), [clippingPlane]);
   const referenceGlass = useReferenceGlassMaterial(clippingPlanes);
-  const stressSpec =
-    assemblyId !== "custom" ? SHOWCASE_ASSEMBLIES[assemblyId].stressTest : SHOWCASE_ASSEMBLIES["phone-stand"].stressTest;
+  const stressSpec = assemblyId !== "custom" ? SHOWCASE_ASSEMBLIES[assemblyId].stressTest : null;
   const fea = useNominalFea();
 
   const handleSurfaceClick = (inst: PartInstance, part: PackedPartMesh, e: ThreeEvent<MouseEvent>) => {
@@ -677,9 +676,9 @@ function CadAssemblyGroup({
           mat4.premultiply(offset);
         }
 
-        const isStressTarget = mode === "stress_test" && inst.bodyId === stressSpec.bodyId;
+        const isStressTarget = mode === "stress_test" && stressSpec !== null && inst.bodyId === stressSpec.bodyId;
 
-        if (isStressTarget) {
+        if (isStressTarget && stressSpec) {
           return (
             <group key={inst.bodyId}>
               <StressTestPartMesh

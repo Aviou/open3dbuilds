@@ -70,10 +70,24 @@ export const CustomPrimitiveSchema = z.object({
   id: z.string(),
   name: z.string(),
   kind: z.enum(["box", "cylinder", "sphere", "rounded_box", "capsule", "torus", "cone", "sdf_gyroid"]),
-  operation: z.enum(["add", "subtract"]).optional(),
-  position: z.tuple([z.number(), z.number(), z.number()]),
-  rotationDeg: z.tuple([z.number(), z.number(), z.number()]).optional(),
-  size: z.tuple([z.number(), z.number(), z.number()]),
+  operation: z
+    .enum(["add", "subtract"])
+    .optional()
+    .describe("Use 'add' (default) for solid material and 'subtract' for real Manifold-3D CSG boolean cavities, pockets, and through-holes."),
+  targetIds: z
+    .array(z.string())
+    .optional()
+    .describe("Optional list of 'add' primitive ids to cut with this 'subtract' primitive. Omit to cut all overlapping 'add' primitives."),
+  position: z
+    .tuple([z.number(), z.number(), z.number()])
+    .describe("3D geometric CENTER [cx, cy, cz] of the primitive in millimetres (Z-up). A part of height sz resting flat on Z=0 has cz = sz / 2."),
+  rotationDeg: z
+    .tuple([z.number(), z.number(), z.number()])
+    .optional()
+    .describe("Euler XYZ rotation in degrees around the primitive's center."),
+  size: z
+    .tuple([z.number(), z.number(), z.number()])
+    .describe("Full exterior dimensions [widthX, depthY, heightZ] in mm. For cylinder: [diameterX, diameterY, heightZ]. For cone/frustum: [bottomDiameter, topDiameter, heightZ]."),
   bevel: z.number().optional(),
   colorHex: z.string(),
   material: z

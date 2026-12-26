@@ -129,8 +129,14 @@ export interface ChatMessage {
   };
   questions?: ChatQuestionItem[];
   questionsSubmitted?: boolean;
-  /** Renders the one-click "Re-test your AI API key" callout on a provider failure. */
+  /** Renders the one-click "Re-test your AI API key" callout on a provider auth failure. */
   connectKeyCta?: boolean;
+  /** Renders a one-click "Retry" callout on transient timeout or generation failure. */
+  retryAction?: {
+    prompt: string;
+    attachments: string[];
+    freshBuild?: boolean;
+  };
 }
 
 export interface WorkbenchState {
@@ -290,14 +296,22 @@ export interface WorkbenchState {
   chatMessages: ChatMessage[];
   chatBusy: boolean;
   chatStatusText: string | null;
+  /** Shown in the viewport empty state when a new generation fails before producing geometry. */
+  generationError: string | null;
+  lastFailedRequest: { prompt: string; attachments: string[]; freshBuild?: boolean } | null;
 
   // Actions
   setMode: (mode: WorkspaceMode) => void;
   goHome: () => void;
   openExample: (id: ShowcaseAssemblyId) => void;
   startPromptBuild: (prompt: string, attachments?: Array<{ name: string; dataUrl: string }>) => void;
+  clearActiveModelForNewBuild: (title?: string) => void;
+  setGenerationError: (
+    error: string | null,
+    failedRequest?: { prompt: string; attachments: string[]; freshBuild?: boolean } | null,
+  ) => void;
   loadShowcaseAssembly: (id: ShowcaseAssemblyId, opts?: { keepChat?: boolean }) => Promise<void>;
-  setCustomAssembly: (spec: CustomAssemblySpec) => void;
+  setCustomAssembly: (spec: CustomAssemblySpec, opts?: { preserveVersions?: boolean }) => void;
   /** Drops imported geometry straight into the viewport and attaches its feature digest. */
   loadImportedModel: (model: ImportedModel, digests: GeometryFeatureDigest[]) => void;
   setBuildResult: (res: {
@@ -377,6 +391,8 @@ export interface WorkbenchState {
   /** Called only by a `POST /api/providers/test` that answered HTTP 200. */
   markByokVerified: () => void;
   hydrateByokFromStorage: () => void;
+  saveSessionToStorage: () => void;
+  hydrateSessionFromStorage: () => Promise<void>;
 
   setComparingVersion: (v: number | null) => void;
   restoreVersion: (v: number) => void;
@@ -422,6 +438,7 @@ export interface WorkbenchState {
 const BYOK_STORAGE_KEY = "open3dbuilds:byok:v2";
 const SETTINGS_STORAGE_KEY = "open3dbuilds:cad-settings:v1";
 const PRINTER_STORAGE_KEY = "open3dbuilds:printer:v1";
+const SESSION_STORAGE_KEY = "open3dbuilds:session:v1";
 
 function defaultParamsRecord(def: ShowcaseAssemblyDefinition): Record<string, number> {
   const rec: Record<string, number> = {};
@@ -579,26 +596,40 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   chatMessages: [],
   chatBusy: false,
   chatStatusText: null,
+  generationError: null,
+  lastFailedRequest: null,
 
   setMode: (mode) =>
     set((state) => {
       if (typeof document !== "undefined") {
         document.documentElement.removeAttribute("data-by-hand");
       }
+      // Custom models have no declared load case, so never enter Stress Test on them.
+      const safeMode = mode === "stress_test" && state.assemblyId === "custom" ? "editor" : mode;
       return {
-        mode,
-        activeTool: mode === "editor" ? (state.activeTool === "edit_by_hand" ? "select" : state.activeTool) : "select",
-        sectionEnabled: mode === "editor" ? state.sectionEnabled : false,
-        versionsDrawerOpen: mode === "editor" ? state.versionsDrawerOpen : false,
+        mode: safeMode,
+        activeTool: safeMode === "editor" ? (state.activeTool === "edit_by_hand" ? "select" : state.activeTool) : "select",
+        sectionEnabled: safeMode === "editor" ? state.sectionEnabled : false,
+        versionsDrawerOpen: safeMode === "editor" ? state.versionsDrawerOpen : false,
       };
     }),
 
-  goHome: () =>
+  goHome: () => {
+    try {
+      sessionStorage.removeItem(SESSION_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
     set({
       activeView: "home",
       mode: "editor",
+      assemblyId: "custom",
+      customSpec: null,
       importedModel: null,
       importDigests: [],
+      projectTitle: "Untitled Build",
+      paramDefs: [],
+      params: {},
       chatMessages: [],
       parts: [],
       instances: [],
@@ -608,6 +639,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       activeVersion: 1,
       comparingVersion: null,
       isBuilding: false,
+      generationError: null,
+      lastFailedRequest: null,
       explodeAmount: 0,
       sectionEnabled: false,
       xrayEnabled: false,
@@ -625,7 +658,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       versionsDrawerOpen: false,
       chatBusy: false,
       chatStatusText: null,
-    }),
+    });
+  },
 
   openExample: (id) => {
     // Opening an example needs zero API key and zero sign-up: load the real definition,
@@ -637,11 +671,20 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   startPromptBuild: (prompt, attachments) => {
     const trimmed = prompt.trim();
+    const shortTitle = trimmed
+      ? trimmed.replace(/\s+/g, " ").slice(0, 42) + (trimmed.length > 42 ? "…" : "")
+      : "Custom Build";
     set({
       activeView: "workbench",
       mode: "editor",
+      // Explicitly enter an empty custom build so the kernel NEVER falls back to phone-stand.
+      assemblyId: "custom",
+      customSpec: null,
       importedModel: null,
       importDigests: [],
+      projectTitle: shortTitle,
+      paramDefs: [],
+      params: {},
       // A brand-new prompt build starts from a genuinely empty thread: only what the user wrote.
       chatMessages: [
         {
@@ -672,9 +715,54 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       selectedBodyId: null,
       isolatedBodyId: null,
       hiddenBodies: {},
-      isBuilding: true,
+      generationError: null,
+      lastFailedRequest: null,
+      isBuilding: false,
     });
   },
+
+  clearActiveModelForNewBuild: (title) => {
+    set({
+      mode: "editor",
+      assemblyId: "custom",
+      customSpec: null,
+      importedModel: null,
+      importDigests: [],
+      projectTitle: title || "New Build",
+      paramDefs: [],
+      params: {},
+      parts: [],
+      instances: [],
+      diagnostics: [],
+      overlapHits: [],
+      versions: [],
+      activeVersion: 1,
+      comparingVersion: null,
+      suppressedFeatures: {},
+      hiddenBodies: {},
+      isolatedBodyId: null,
+      selectedBodyId: null,
+      explodeAmount: 0,
+      sectionEnabled: false,
+      measurePoints: [],
+      pinNotes: [],
+      activePinId: null,
+      limitGuard: { status: "idle" as const, testedCount: 0, passedCount: 0, results: [] },
+      featureSteps: [],
+      timelineStep: 0,
+      timelinePlaying: false,
+      generationError: null,
+      lastFailedRequest: null,
+      isBuilding: false,
+    });
+  },
+
+  setGenerationError: (generationError, failedRequest) =>
+    set({
+      generationError,
+      lastFailedRequest: failedRequest === undefined ? get().lastFailedRequest : failedRequest,
+      isBuilding: false,
+    }),
 
   loadShowcaseAssembly: async (id, opts) => {
     const def = (await loadShowcaseAssemblies())[id];
@@ -723,13 +811,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     });
   },
 
-  setCustomAssembly: (spec) => {
+  setCustomAssembly: (spec, opts) => {
     const paramDefs: ParamDef[] = spec.params ?? [
       { key: "scale", label: "Overall Scale", value: 1.0, min: 0.5, max: 2.0, step: 0.05, unit: "ratio" },
     ];
     const params: Record<string, number> = {};
     for (const d of paramDefs) params[d.key] = d.value;
-    set({
+    const preserve = Boolean(opts?.preserveVersions);
+    set((state) => ({
       assemblyId: "custom",
       customSpec: spec,
       // A real parametric recipe supersedes imported triangles.
@@ -740,11 +829,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       suppressedFeatures: {},
       hiddenBodies: {},
       isolatedBodyId: null,
-      versions: [],
-      activeVersion: 1,
+      mode: state.mode === "stress_test" ? "editor" : state.mode,
+      versions: preserve ? state.versions : [],
+      activeVersion: preserve ? state.activeVersion : 1,
       comparingVersion: null,
+      generationError: null,
+      lastFailedRequest: null,
       isBuilding: true,
-    });
+    }));
   },
 
   loadImportedModel: (model, digests) => {
@@ -806,6 +898,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           res.parts,
           res.instances,
           res.totalMassGrams,
+          state.customSpec,
         );
         versions = [snap];
         activeVersion = 1;
@@ -821,14 +914,35 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           res.parts,
           res.instances,
           res.totalMassGrams,
+          state.customSpec,
         );
         versions = [...versions, snap];
         activeVersion = nextNum;
       }
 
       const featureSteps = res.featureSteps ?? state.featureSteps;
+      // Keep the welcome card's printed part count & mass synchronized with the deterministic build.
+      const printedIds = new Set(res.parts.filter((p) => (p.process ?? "print") === "print").map((p) => p.partId));
+      const printedCount = res.instances.filter((i) => printedIds.has(i.partId)).length;
+      const welcomeId = `sys-welcome-${state.assemblyId}`;
+      const chatMessages =
+        res.parts.length > 0 && state.chatMessages.some((m) => m.id === welcomeId)
+          ? state.chatMessages.map((m) => {
+              if (m.id !== welcomeId || !m.artifactCard) return m;
+              return {
+                ...m,
+                artifactCard: {
+                  ...m.artifactCard,
+                  partCount: printedCount,
+                  massGrams: res.totalMassGrams,
+                },
+              };
+            })
+          : state.chatMessages;
+
       return {
         isBuilding: false,
+        generationError: res.parts.length > 0 ? null : state.generationError,
         featureSteps,
         // Each rebuild lands on the finished model unless the user is mid-playback.
         timelineStep: state.timelinePlaying
@@ -844,6 +958,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         diagnostics: res.diagnostics,
         versions,
         activeVersion,
+        chatMessages,
       };
     }),
 
@@ -1149,6 +1264,88 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
+  saveSessionToStorage: () => {
+    try {
+      const st = get();
+      if (st.activeView !== "workbench") {
+        sessionStorage.removeItem(SESSION_STORAGE_KEY);
+        return;
+      }
+      // Strip bulky base64 image previews so sessionStorage never blows its ~5 MB quota.
+      const compactChat = st.chatMessages.slice(-40).map((m) => ({
+        ...m,
+        attachments: undefined,
+        visionCritique: m.visionCritique
+          ? {
+              iteration: m.visionCritique.iteration,
+              verdict: m.visionCritique.verdict,
+              scores: m.visionCritique.scores,
+              defectCount: m.visionCritique.defectCount,
+            }
+          : undefined,
+      }));
+      const snapshot = {
+        activeView: st.activeView,
+        assemblyId: st.assemblyId,
+        customSpec: st.customSpec,
+        projectTitle: st.projectTitle,
+        mode: st.mode,
+        params: st.params,
+        paramDefs: st.paramDefs,
+        suppressedFeatures: st.suppressedFeatures,
+        chatMessages: compactChat,
+      };
+      sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(snapshot));
+    } catch {
+      // ignore quota / private mode
+    }
+  },
+
+  hydrateSessionFromStorage: async () => {
+    try {
+      const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
+      if (!raw) return;
+      const saved = JSON.parse(raw) as {
+        activeView?: "home" | "workbench";
+        assemblyId?: ShowcaseAssemblyId | "custom";
+        customSpec?: CustomAssemblySpec | null;
+        projectTitle?: string;
+        mode?: WorkspaceMode;
+        params?: Record<string, number>;
+        paramDefs?: ParamDef[];
+        suppressedFeatures?: Record<string, boolean>;
+        chatMessages?: ChatMessage[];
+      };
+      if (saved.activeView !== "workbench") return;
+
+      if (saved.assemblyId && saved.assemblyId !== "custom") {
+        await get().loadShowcaseAssembly(saved.assemblyId);
+        set((state) => ({
+          activeView: "workbench",
+          mode: saved.mode ?? "editor",
+          params: saved.params ? { ...state.params, ...saved.params } : state.params,
+          suppressedFeatures: saved.suppressedFeatures ?? {},
+          chatMessages:
+            saved.chatMessages && saved.chatMessages.length > 0
+              ? saved.chatMessages
+              : state.chatMessages,
+        }));
+      } else if (saved.customSpec) {
+        get().setCustomAssembly(saved.customSpec);
+        set((state) => ({
+          activeView: "workbench",
+          mode: saved.mode === "stress_test" ? "editor" : (saved.mode ?? "editor"),
+          projectTitle: saved.projectTitle || saved.customSpec?.title || state.projectTitle,
+          params: saved.params ? { ...state.params, ...saved.params } : state.params,
+          suppressedFeatures: saved.suppressedFeatures ?? {},
+          chatMessages: saved.chatMessages ?? [],
+        }));
+      }
+    } catch {
+      // ignore malformed storage
+    }
+  },
+
   setComparingVersion: (comparingVersion) => set({ comparingVersion }),
   restoreVersion: (v) =>
     set((state) => {
@@ -1157,6 +1354,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       return {
         params: { ...snap.params },
         suppressedFeatures: { ...snap.suppressedFeatures },
+        customSpec: snap.customSpec !== undefined ? snap.customSpec : state.customSpec,
         activeVersion: v,
         comparingVersion: null,
       };
@@ -1164,9 +1362,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   setTryItScene: (tryItSceneId) => {
     const st = get();
+    if (st.assemblyId === "custom") {
+      set({
+        tryItSceneId,
+        tryItPlaying: true,
+        tryItReadoutText: "6-DOF desk physics ready — drag, lift, or toss to test",
+      });
+      return;
+    }
     // Only reachable from inside the workbench, where the definitions are already resolved.
     const all = peekShowcaseAssemblies();
-    const def = all?.[st.assemblyId !== "custom" ? st.assemblyId : "phone-stand"];
+    const def = all?.[st.assemblyId];
     const scene = def?.tryItScenes.find((s) => s.id === tryItSceneId) ?? def?.tryItScenes[0];
     if (!scene) {
       set({ tryItSceneId, tryItPlaying: true });

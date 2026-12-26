@@ -118,7 +118,8 @@ function runAssembly(
   quality: KernelBuildRequest["quality"],
   mApi: ManifoldApi | null,
 ): { parts: PackedPartMesh[]; instances: PartInstance[]; diagnostics: KernelBuildResponse["diagnostics"] } {
-  if (customSpec) return buildCustomAssembly(customSpec, params, suppressedFeatures, quality);
+  if (customSpec) return buildCustomAssembly(customSpec, params, suppressedFeatures, quality, mApi);
+  if (assemblyId === "custom") return { parts: [], instances: [], diagnostics: [] };
   if (assemblyId === "desk-figurine") return buildDeskFigurineAssembly(params, suppressedFeatures, quality);
   if (assemblyId === "headphone-clamp") return buildHeadphoneClampAssembly(params, suppressedFeatures, quality);
   if (assemblyId === "planetary-gear") return buildPlanetaryGearAssembly(params, suppressedFeatures, quality);
@@ -142,7 +143,7 @@ function probeParamValue(
       probeParams,
       req.suppressedFeatures,
       "draft",
-      null,
+      req.customSpec ? manifoldApi : null,
     );
     if (built.parts.length === 0) return { ok: false, error: "No solid produced" };
     for (const part of built.parts) {
@@ -367,9 +368,13 @@ self.onmessage = async (event: MessageEvent<KernelWorkerRequest>) => {
     }
 
     const overallBbox = computeOverallBBox(resolvedParts, instances);
-    const partMassMap = new Map(resolvedParts.map((p) => [p.partId, p.massGrams]));
+    // Sum printed solid mass only (reference props like smartphones/desk slabs and bought hardware
+    // should not inflate the filament weight readout).
+    const printedPartMap = new Map(
+      resolvedParts.filter((p) => (p.process ?? "print") === "print").map((p) => [p.partId, p.massGrams]),
+    );
     const totalMassGrams = Number(
-      instances.reduce((acc, inst) => acc + (partMassMap.get(inst.partId) ?? 0), 0).toFixed(1),
+      instances.reduce((acc, inst) => acc + (printedPartMap.get(inst.partId) ?? 0), 0).toFixed(1),
     );
 
     const response: KernelBuildResponse = {

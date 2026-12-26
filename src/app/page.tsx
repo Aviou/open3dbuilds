@@ -41,6 +41,7 @@ const ImportModal = dynamic(
 export default function Open3DBuildsHomeRoute() {
   const activeView = useWorkbenchStore((s) => s.activeView);
   const hydrateByokFromStorage = useWorkbenchStore((s) => s.hydrateByokFromStorage);
+  const hydrateSessionFromStorage = useWorkbenchStore((s) => s.hydrateSessionFromStorage);
   const settingsModalOpen = useWorkbenchStore((s) => s.settingsModalOpen);
   const apiKeyModalOpen = useWorkbenchStore((s) => s.apiKeyModalOpen);
   const importModalOpen = useWorkbenchStore((s) => s.importModalOpen);
@@ -48,7 +49,8 @@ export default function Open3DBuildsHomeRoute() {
 
   useEffect(() => {
     hydrateByokFromStorage();
-  }, [hydrateByokFromStorage]);
+    void hydrateSessionFromStorage();
+  }, [hydrateByokFromStorage, hydrateSessionFromStorage]);
 
   return (
     <>

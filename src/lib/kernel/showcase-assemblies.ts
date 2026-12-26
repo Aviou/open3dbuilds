@@ -535,7 +535,7 @@ export const SHOWCASE_ASSEMBLIES: Record<ShowcaseAssemblyId, ShowcaseAssemblyDef
     homeCard: {
       thumbnail: "headphone-clamp.webp",
       partCount: 5,
-      weightLabel: "~68 g",
+      weightLabel: "~67 g",
       modeBadges: ["Editor", "Try it", "Build it", "FEA"],
       blurb: "Knurled M14 thumbscrew on a real helical thread, 0.35 mm running fits and a ribbed headband cradle.",
       accentHex: "#c4694b",
@@ -730,7 +730,7 @@ export const SHOWCASE_ASSEMBLIES: Record<ShowcaseAssemblyId, ShowcaseAssemblyDef
     homeCard: {
       thumbnail: "planetary-gear.webp",
       partCount: 7,
-      weightLabel: "~26 g",
+      weightLabel: "~24 g",
       modeBadges: ["Editor", "Try it", "Build it", "FEA"],
       blurb: "True involute flanks, 0.35 mm backlash and live counter-rotating planetary kinematics.",
       accentHex: "#3e4652",

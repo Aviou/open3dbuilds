@@ -11,8 +11,10 @@
 
 import React, { useEffect, useRef } from "react";
 import dynamic from "next/dynamic";
+import { AlertCircle, Loader2, RotateCcw } from "lucide-react";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import { getCadKernelSupervisor } from "@/lib/kernel/supervisor";
+import { submitAiAction } from "@/lib/ai/pending-action";
 import { useWorkbenchKeyboardShortcuts } from "@/components/studio/useWorkbenchKeyboardShortcuts";
 import { useBridgeSession } from "@/lib/bridge/useBridgeSession";
 import { GITHUB_ISSUES_URL } from "@/lib/links";
@@ -115,6 +117,12 @@ export default function WorkbenchShell() {
     // Imported geometry is triangles, not a parametric recipe: there is nothing to rebuild,
     // and running the kernel here would wipe the very mesh the user just brought in.
     if (importedModel) {
+      setIsBuilding(false);
+      return;
+    }
+    // An empty custom build (while waiting for AI generation or after a failed prompt) must
+    // stay empty rather than asking the kernel to build a fallback showcase model.
+    if (assemblyId === "custom" && !customSpec) {
       setIsBuilding(false);
       return;
     }
@@ -232,6 +240,41 @@ export default function WorkbenchShell() {
     setLimitGuard,
   ]);
 
+  // Persist active workbench session across page refreshes and warn before losing
+  // in-flight AI work or large unpersisted imported meshes.
+  const chatMessages = useWorkbenchStore((s) => s.chatMessages);
+  const mode = useWorkbenchStore((s) => s.mode);
+  const projectTitle = useWorkbenchStore((s) => s.projectTitle);
+  const saveSessionToStorage = useWorkbenchStore((s) => s.saveSessionToStorage);
+  useEffect(() => {
+    if (activeView !== "workbench") return;
+    const timer = setTimeout(() => saveSessionToStorage(), 200);
+    return () => clearTimeout(timer);
+  }, [
+    activeView,
+    assemblyId,
+    customSpec,
+    projectTitle,
+    mode,
+    params,
+    suppressedFeatures,
+    chatMessages,
+    saveSessionToStorage,
+  ]);
+
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      const st = useWorkbenchStore.getState();
+      if (st.activeView !== "workbench") return;
+      if (st.chatBusy || st.importedModel) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, []);
+
   return (
     <>
       <WorkbenchView />
@@ -243,6 +286,15 @@ export default function WorkbenchShell() {
 /** The split-pane 3D engineering workbench. */
 function WorkbenchView() {
   const isBuilding = useWorkbenchStore((s) => s.isBuilding);
+  const parts = useWorkbenchStore((s) => s.parts);
+  const chatBusy = useWorkbenchStore((s) => s.chatBusy);
+  const chatStatusText = useWorkbenchStore((s) => s.chatStatusText);
+  const generationError = useWorkbenchStore((s) => s.generationError);
+  const lastFailedRequest = useWorkbenchStore((s) => s.lastFailedRequest);
+  const goHome = useWorkbenchStore((s) => s.goHome);
+
+  const showEmptyError = parts.length === 0 && !isBuilding && !chatBusy && Boolean(generationError);
+  const showEmptyGenerating = parts.length === 0 && (isBuilding || chatBusy);
 
   return (
     <main className="o3d-fixed-shell flex bg-[#faf9f5]">
@@ -255,6 +307,68 @@ function WorkbenchView() {
 
         <div className="relative flex-1 overflow-hidden">
           <ViewportStage />
+
+          {/* Empty / Generating state for a fresh prompt build */}
+          {showEmptyGenerating && (
+            <div
+              data-testid="viewport-generating-state"
+              className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-[#f9f9f9]/75 backdrop-blur-[2px]"
+            >
+              <div className="o3d-capsule flex items-center gap-2.5 px-4 py-2.5 text-[13px] font-medium text-[#000000cc]">
+                <Loader2 className="h-4 w-4 animate-spin text-[#2563eb]" />
+                <span>{chatStatusText || "Generating 3D geometry…"}</span>
+              </div>
+            </div>
+          )}
+
+          {/* Empty / Failed state with one-click Retry — never falls back to another model */}
+          {showEmptyError && (
+            <div
+              data-testid="viewport-error-state"
+              className="pointer-events-auto absolute inset-0 z-20 flex items-center justify-center bg-[#f9f9f9]/85 p-6 backdrop-blur-[2px]"
+            >
+              <div className="o3d-drawer max-w-[400px] p-5 text-center">
+                <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-red-50 text-[#c83839]">
+                  <AlertCircle className="h-5 w-5" />
+                </div>
+                <h3 className="mt-3 text-[15px] font-semibold text-[#000000e6]">
+                  Could not build this model yet
+                </h3>
+                <p className="mt-1.5 text-[12.5px] leading-relaxed text-[#00000088]">
+                  {generationError}
+                </p>
+                <div className="mt-4 flex items-center justify-center gap-2">
+                  {lastFailedRequest && (
+                    <button
+                      type="button"
+                      data-testid="viewport-retry-btn"
+                      onClick={() => {
+                        void submitAiAction({
+                          kind: lastFailedRequest.freshBuild ? "home_prompt" : "chat_message",
+                          text: lastFailedRequest.prompt,
+                          attachments: lastFailedRequest.attachments.map((dataUrl, i) => ({
+                            name: `reference-${i + 1}.png`,
+                            dataUrl,
+                          })),
+                        });
+                      }}
+                      className="flex h-8 items-center gap-1.5 rounded-lg bg-[#2563eb] px-3.5 text-[12.5px] font-semibold text-white hover:bg-[#1d4fd7]"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      <span>Retry</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={goHome}
+                    className="h-8 rounded-lg border border-black/15 px-3 text-[12.5px] font-medium text-[#000000cc] hover:bg-black/5"
+                  >
+                    Back to Home
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Floating Viewport Capsules & Drawers */}
           <EditorCornerBar />

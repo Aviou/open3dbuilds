@@ -440,12 +440,18 @@ function makeMatrix16(
 
 // Optional Manifold-3D WASM module wrapper type
 export interface ManifoldApi {
+  Mesh?: new (opts: {
+    numProp: number;
+    vertProperties: Float32Array;
+    triVerts: Uint32Array;
+  }) => unknown;
   Manifold: {
     cube(size: [number, number, number], center?: boolean): ManifoldObj;
     cylinder(height: number, radiusLow: number, radiusHigh?: number, circularSegments?: number, center?: boolean): ManifoldObj;
     sphere(radius: number, circularSegments?: number): ManifoldObj;
     union(a: ManifoldObj, b: ManifoldObj): ManifoldObj;
     difference(a: ManifoldObj, b: ManifoldObj): ManifoldObj;
+    ofMesh?(mesh: unknown): ManifoldObj;
     levelSet?(
       sdf: (pos: [number, number, number]) => number,
       bounds: { min: [number, number, number]; max: [number, number, number] },
@@ -458,8 +464,11 @@ export interface ManifoldApi {
 interface ManifoldObj {
   translate(v: [number, number, number]): ManifoldObj;
   rotate(v: [number, number, number]): ManifoldObj;
+  scale?(v: [number, number, number] | number): ManifoldObj;
   add(other: ManifoldObj): ManifoldObj;
   subtract(other: ManifoldObj): ManifoldObj;
+  isEmpty?(): boolean;
+  numTri?(): number;
   getMesh(): { vertProperties: Float32Array; triVerts: Uint32Array; numProp: number };
   delete(): void;
 }
@@ -1652,72 +1661,414 @@ export function buildDeskFigurineAssembly(
 }
 
 /**
+ * Builds a single CustomPrimitiveSpec centered at its local geometric origin `(0, 0, 0)`.
+ * Every primitive in a CustomAssemblySpec uses CENTER coordinates so `position: [cx, cy, cz]`
+ * places the center of the primitive directly at `(cx, cy, cz)`.
+ */
+function buildCenteredPrimitiveRaw(
+  prim: CustomPrimitiveSpec,
+  sx: number,
+  sy: number,
+  sz: number,
+  segs: number,
+  isSubtractor: boolean,
+): RawMesh {
+  if (prim.kind === "cylinder") {
+    const bevel = isSubtractor ? 0 : Math.min(prim.bevel ?? 0.6, sz * 0.2, sx * 0.15, sy * 0.15);
+    const rX = sx * 0.5;
+    let raw = transformRaw(makeCylinder(rX, rX, sz, segs, bevel), 0, 0, -sz * 0.5);
+    if (Math.abs(sy - sx) > 0.1) {
+      const yScale = sy / Math.max(0.1, sx);
+      const scaledPos = raw.positions.slice();
+      for (let k = 1; k < scaledPos.length; k += 3) scaledPos[k] *= yScale;
+      raw = { positions: scaledPos, indices: raw.indices };
+    }
+    return raw;
+  }
+  if (prim.kind === "cone") {
+    // size = [bottomDiameter, topDiameter, heightZ]. If the caller gave identical sx/sy,
+    // default to a tapered frustum rather than a plain cylinder.
+    const rBot = Math.max(0.2, sx * 0.5);
+    const rawTopDia = prim.size[1] ?? sx * 0.5;
+    const rTop =
+      Math.abs(rawTopDia - (prim.size[0] || sx)) < 0.01
+        ? Math.max(0.2, sx * 0.25)
+        : Math.max(0.2, Math.max(0, rawTopDia) * (sx / Math.max(1e-6, prim.size[0] || sx)) * 0.5);
+    const bevel = isSubtractor ? 0 : Math.min(prim.bevel ?? 0.4, sz * 0.15, rBot * 0.2, rTop * 0.2);
+    return transformRaw(makeCylinder(rBot, rTop, sz, segs, bevel), 0, 0, -sz * 0.5);
+  }
+  if (prim.kind === "sphere") {
+    return makeEllipsoid(sx * 0.5, sy * 0.5, sz * 0.5, segs, 16);
+  }
+  if (prim.kind === "capsule") {
+    const rad = Math.min(sx, sy) * 0.5;
+    const len = Math.max(rad * 2 + 0.4, sz);
+    return transformRaw(makeCapsule(rad, len, segs), 0, 0, -len * 0.5);
+  }
+  if (prim.kind === "torus") {
+    const outerR = Math.max(1.2, sx * 0.5);
+    const tubeD = Math.min(sz, outerR * 0.9);
+    const innerR = Math.max(0.4, outerR - tubeD);
+    return makeSculptedManeRing(innerR, outerR, tubeD, 0, segs, 16);
+  }
+  if (prim.kind === "box") {
+    const bevel = isSubtractor ? 0 : Math.min(prim.bevel ?? 0, sx * 0.2, sy * 0.2, sz * 0.2);
+    return transformRaw(
+      makeChamferedBox(sx, sy, sz, bevel, bevel * 0.4, bevel * 0.2, bevel > 0.2 ? 4 : 1),
+      0,
+      0,
+      -sz * 0.5,
+    );
+  }
+  // rounded_box / sdf_gyroid default
+  const cornerR = isSubtractor ? 0 : Math.min(prim.bevel ?? 3, sx * 0.35, sy * 0.35);
+  const topBevel = isSubtractor ? 0 : Math.min(1.2, sz * 0.18, sx * 0.15, sy * 0.15);
+  const botBevel = isSubtractor ? 0 : Math.min(0.6, sz * 0.15, sx * 0.15, sy * 0.15);
+  return transformRaw(
+    makeChamferedBox(sx, sy, sz, cornerR, topBevel, botBevel, 5),
+    0,
+    0,
+    -sz * 0.5,
+  );
+}
+
+/** Welds near-coincident vertices and converts a watertight RawMesh into a Manifold object. */
+function rawToManifold(raw: RawMesh, mApi: ManifoldApi): ManifoldObj | null {
+  if (!mApi.Mesh || typeof mApi.Manifold.ofMesh !== "function") return null;
+  const vertMap = new Map<string, number>();
+  const weldedPos: number[] = [];
+  const remap = new Int32Array(raw.positions.length / 3);
+
+  for (let i = 0; i < raw.positions.length / 3; i++) {
+    const x = raw.positions[i * 3];
+    const y = raw.positions[i * 3 + 1];
+    const z = raw.positions[i * 3 + 2];
+    const k = `${Math.round(x * 1e4)},${Math.round(y * 1e4)},${Math.round(z * 1e4)}`;
+    let idx = vertMap.get(k);
+    if (idx === undefined) {
+      idx = weldedPos.length / 3;
+      vertMap.set(k, idx);
+      weldedPos.push(x, y, z);
+    }
+    remap[i] = idx;
+  }
+
+  const tris: number[] = [];
+  for (let t = 0; t < raw.indices.length; t += 3) {
+    const a = remap[raw.indices[t]];
+    const b = remap[raw.indices[t + 1]];
+    const c = remap[raw.indices[t + 2]];
+    if (a !== b && b !== c && c !== a) {
+      tris.push(a, b, c);
+    }
+  }
+  if (tris.length < 12) return null;
+
+  try {
+    const mesh = new mApi.Mesh({
+      numProp: 3,
+      vertProperties: new Float32Array(weldedPos),
+      triVerts: new Uint32Array(tris),
+    });
+    const m = mApi.Manifold.ofMesh(mesh);
+    if (m.isEmpty?.()) {
+      m.delete();
+      return null;
+    }
+    return m;
+  } catch {
+    return null;
+  }
+}
+
+/** Builds a centered Manifold solid for a CustomPrimitiveSpec, positioned in world space. */
+function buildWorldManifoldForPrim(
+  prim: CustomPrimitiveSpec,
+  scaleFactor: number,
+  segs: number,
+  mApi: ManifoldApi,
+  isSubtractor: boolean,
+): ManifoldObj | null {
+  const sx = Math.max(0.5, (prim.size[0] || 20) * scaleFactor);
+  const sy = Math.max(0.5, (prim.size[1] || 20) * scaleFactor);
+  const sz = Math.max(0.5, (prim.size[2] || 20) * scaleFactor);
+  const [px, py, pz] = prim.position;
+  const [rx, ry, rz] = prim.rotationDeg ?? [0, 0, 0];
+
+  const { Manifold } = mApi;
+  let local: ManifoldObj | null = null;
+
+  try {
+    if (prim.kind === "cylinder" && (isSubtractor || !prim.bevel)) {
+      let cyl = Manifold.cylinder(sz, sx * 0.5, sx * 0.5, segs, true);
+      if (Math.abs(sy - sx) > 0.1 && typeof cyl.scale === "function") {
+        const scaled = cyl.scale([1, sy / Math.max(0.1, sx), 1]);
+        cyl.delete();
+        cyl = scaled;
+      }
+      local = cyl;
+    } else if (prim.kind === "cone") {
+      const rBot = Math.max(0.2, sx * 0.5);
+      const rawTopDia = prim.size[1] ?? sx * 0.5;
+      const rTop =
+        Math.abs(rawTopDia - (prim.size[0] || sx)) < 0.01
+          ? Math.max(0.2, sx * 0.25)
+          : Math.max(0.2, Math.max(0, rawTopDia) * scaleFactor * 0.5);
+      local = Manifold.cylinder(sz, rBot, rTop, segs, true);
+    } else if (prim.kind === "sphere") {
+      let sph = Manifold.sphere(sx * 0.5, segs);
+      if ((Math.abs(sy - sx) > 0.1 || Math.abs(sz - sx) > 0.1) && typeof sph.scale === "function") {
+        const scaled = sph.scale([1, sy / Math.max(0.1, sx), sz / Math.max(0.1, sx)]);
+        sph.delete();
+        sph = scaled;
+      }
+      local = sph;
+    } else if (prim.kind === "box" && (isSubtractor || !prim.bevel)) {
+      local = Manifold.cube([sx, sy, sz], true);
+    } else {
+      const raw = buildCenteredPrimitiveRaw(prim, sx, sy, sz, segs, isSubtractor);
+      local = rawToManifold(raw, mApi);
+      if (!local) {
+        local =
+          prim.kind === "cylinder"
+            ? Manifold.cylinder(sz, sx * 0.5, sx * 0.5, segs, true)
+            : Manifold.cube([sx, sy, sz], true);
+      }
+    }
+
+    let world = local;
+    if (rx !== 0 || ry !== 0 || rz !== 0) {
+      const rotated = world.rotate([rx, ry, rz]);
+      world.delete();
+      world = rotated;
+    }
+    if (px !== 0 || py !== 0 || pz !== 0) {
+      const translated = world.translate([px * scaleFactor, py * scaleFactor, pz * scaleFactor]);
+      world.delete();
+      world = translated;
+    }
+    return world;
+  } catch {
+    if (local) {
+      try {
+        local.delete();
+      } catch {
+        // ignore
+      }
+    }
+    return null;
+  }
+}
+
+/** Computes a conservative world AABB for a centered primitive with rotation & translation. */
+function estimatePrimWorldBBox(
+  prim: CustomPrimitiveSpec,
+  scaleFactor: number,
+): [number, number, number, number, number, number] {
+  const sx = Math.max(0.5, (prim.size[0] || 20) * scaleFactor);
+  const sy = Math.max(0.5, (prim.size[1] || 20) * scaleFactor);
+  const sz = Math.max(0.5, (prim.size[2] || 20) * scaleFactor);
+  const hx = sx * 0.5;
+  const hy = prim.kind === "cone" ? Math.max(sx, sy) * 0.5 : sy * 0.5;
+  const hz = sz * 0.5;
+  const [px, py, pz] = prim.position;
+  const [rx, ry, rz] = prim.rotationDeg ?? [0, 0, 0];
+  const m = makeMatrix16(px * scaleFactor, py * scaleFactor, pz * scaleFactor, rx, ry, rz);
+
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (const x of [-hx, hx]) {
+    for (const y of [-hy, hy]) {
+      for (const z of [-hz, hz]) {
+        const wx = m[0] * x + m[4] * y + m[8] * z + m[12];
+        const wy = m[1] * x + m[5] * y + m[9] * z + m[13];
+        const wz = m[2] * x + m[6] * y + m[10] * z + m[14];
+        if (wx < minX) minX = wx;
+        if (wy < minY) minY = wy;
+        if (wz < minZ) minZ = wz;
+        if (wx > maxX) maxX = wx;
+        if (wy > maxY) maxY = wy;
+        if (wz > maxZ) maxZ = wz;
+      }
+    }
+  }
+  return [minX, minY, minZ, maxX, maxY, maxZ];
+}
+
+function bboxesOverlap(
+  a: [number, number, number, number, number, number],
+  b: [number, number, number, number, number, number],
+  pad = 0.05,
+): boolean {
+  return (
+    a[0] <= b[3] + pad &&
+    a[3] >= b[0] - pad &&
+    a[1] <= b[4] + pad &&
+    a[4] >= b[1] - pad &&
+    a[2] <= b[5] + pad &&
+    a[5] >= b[2] - pad
+  );
+}
+
+/**
  * Builds any LLM-authored CustomAssemblySpec (from /api/sketch or /api/cad-author)
- * using hybrid primitives + Manifold-3D booleans when available.
+ * using centered hybrid primitives and real Manifold-3D CSG boolean subtractions.
  */
 export function buildCustomAssembly(
   spec: CustomAssemblySpec,
   params: Record<string, number>,
   suppressed: Record<string, boolean>,
   quality: BuildQuality,
+  manifoldApi?: ManifoldApi | null,
 ): { parts: PackedPartMesh[]; instances: PartInstance[]; diagnostics: KernelDiagnostic[] } {
-  const segs = quality === "draft" ? 16 : 28;
+  const segs = quality === "draft" ? 18 : 32;
   const scaleFactor = params.scale ?? 1.0;
   const parts: PackedPartMesh[] = [];
   const instances: PartInstance[] = [];
   const diagnostics: KernelDiagnostic[] = [];
 
-  for (let i = 0; i < spec.primitives.length; i++) {
-    const prim: CustomPrimitiveSpec = spec.primitives[i];
-    if (prim.operation === "subtract") continue;
+  const addPrims: CustomPrimitiveSpec[] = [];
+  const subPrims: Array<{ prim: CustomPrimitiveSpec; bbox: [number, number, number, number, number, number] }> = [];
 
-    const sx = Math.max(2, (prim.size[0] || 20) * scaleFactor);
-    const sy = Math.max(2, (prim.size[1] || 20) * scaleFactor);
-    const sz = Math.max(2, (prim.size[2] || 20) * scaleFactor);
-    let raw: RawMesh;
-
-    if (prim.kind === "cylinder") {
-      raw = makeCylinder(sx * 0.5, sx * 0.5, sz, segs, prim.bevel ?? 0.8);
-    } else if (prim.kind === "cone") {
-      raw = makeCylinder(sx * 0.5, Math.max(1, sy * 0.25), sz, segs, 0.5);
-    } else if (prim.kind === "sphere") {
-      raw = transformRaw(makeEllipsoid(sx * 0.5, sy * 0.5, sz * 0.5, segs, 16), 0, 0, sz * 0.5);
-    } else if (prim.kind === "capsule") {
-      raw = makeCapsule(sx * 0.5, Math.max(sx, sz), segs);
-    } else if (prim.kind === "torus") {
-      raw = transformRaw(makeSculptedManeRing(sx * 0.28, sx * 0.5, sz, 0, segs, 14), 0, 0, sz * 0.5);
+  for (const prim of spec.primitives) {
+    if (prim.operation === "subtract") {
+      subPrims.push({ prim, bbox: estimatePrimWorldBBox(prim, scaleFactor) });
     } else {
-      raw = makeChamferedBox(sx, sy, sz, prim.bevel ?? 3, 1.2, 0.6, 5);
+      addPrims.push(prim);
     }
+  }
 
-    const matKind: MaterialKind = prim.material ?? "pla";
-    const built = finalizePart(
-      spec.id,
-      prim.id,
-      prim.name,
-      raw,
-      matKind,
-      params,
-      suppressed,
-      { walls: 3, infill: 25, layerHeightMm: 0.2, supports: false },
-      "hybrid-procedural",
-    );
-    parts.push(built.part);
-    diagnostics.push(...built.diagnostics);
-
-    const [px, py, pz] = prim.position;
-    const [rx, ry, rz] = prim.rotationDeg ?? [0, 0, 0];
-    const radialAngle = (i / Math.max(1, spec.primitives.length)) * Math.PI * 2;
-    instances.push({
-      bodyId: prim.id,
-      partId: prim.id,
-      name: prim.name,
-      matrix16: makeMatrix16(px * scaleFactor, py * scaleFactor, pz * scaleFactor, rx, ry, rz),
-      colorHex: prim.colorHex || "#c4694b",
-      material: matKind,
-      materialLabel: `${matKind.toUpperCase()}`,
-      explodeDir: [Math.cos(radialAngle) * 35, Math.sin(radialAngle) * 35, 18 * (i % 3)],
+  if (subPrims.length > 0 && !manifoldApi) {
+    diagnostics.push({
+      severity: "warning",
+      code: "MANIFOLD_UNAVAILABLE",
+      message: `Manifold WASM is not loaded yet; ${subPrims.length} boolean cutout(s) were skipped.`,
     });
+  }
+
+  // Pre-build reusable world-space Manifold cutters once per subtract primitive.
+  const subManifolds = new Map<string, ManifoldObj>();
+  if (manifoldApi && subPrims.length > 0) {
+    for (let sIdx = 0; sIdx < subPrims.length; sIdx++) {
+      const s = subPrims[sIdx].prim;
+      const m = buildWorldManifoldForPrim(s, scaleFactor, segs, manifoldApi, true);
+      if (m) subManifolds.set(`${s.id}:${sIdx}`, m);
+    }
+  }
+
+  try {
+    for (let i = 0; i < addPrims.length; i++) {
+      const prim = addPrims[i];
+      const sx = Math.max(0.5, (prim.size[0] || 20) * scaleFactor);
+      const sy = Math.max(0.5, (prim.size[1] || 20) * scaleFactor);
+      const sz = Math.max(0.5, (prim.size[2] || 20) * scaleFactor);
+      const [px, py, pz] = prim.position;
+      const [rx, ry, rz] = prim.rotationDeg ?? [0, 0, 0];
+      const wx = px * scaleFactor;
+      const wy = py * scaleFactor;
+      const wz = pz * scaleFactor;
+
+      const addBBox = estimatePrimWorldBBox(prim, scaleFactor);
+      const matchingSubKeys: string[] = [];
+      for (let sIdx = 0; sIdx < subPrims.length; sIdx++) {
+        const sub = subPrims[sIdx];
+        const explicitTargets = sub.prim.targetIds;
+        const targeted =
+          explicitTargets && explicitTargets.length > 0
+            ? explicitTargets.includes(prim.id)
+            : bboxesOverlap(addBBox, sub.bbox);
+        if (targeted) {
+          const key = `${sub.prim.id}:${sIdx}`;
+          if (subManifolds.has(key)) matchingSubKeys.push(key);
+        }
+      }
+
+      let raw: RawMesh | null = null;
+      let bakedRotationIntoMesh = false;
+      let engineUsed: PackedPartMesh["engineUsed"] = "hybrid-procedural";
+
+      if (matchingSubKeys.length > 0 && manifoldApi) {
+        const initialSolid = buildWorldManifoldForPrim(prim, scaleFactor, segs, manifoldApi, false);
+        if (initialSolid) {
+          let currentSolid: ManifoldObj = initialSolid;
+          try {
+            for (const key of matchingSubKeys) {
+              const cutter = subManifolds.get(key);
+              if (!cutter) continue;
+              const next: ManifoldObj = currentSolid.subtract(cutter);
+              currentSolid.delete();
+              currentSolid = next;
+              if (currentSolid.isEmpty?.()) break;
+            }
+            if (!currentSolid.isEmpty?.() && (currentSolid.numTri?.() ?? 1) > 0) {
+              const worldRaw = manifoldToRaw(currentSolid);
+              // Recenter into the part's local origin `(wx, wy, wz)` so explode & bbox stay clean.
+              raw = transformRaw(worldRaw, -wx, -wy, -wz);
+              bakedRotationIntoMesh = true;
+              engineUsed = "manifold";
+            } else {
+              diagnostics.push({
+                severity: "info",
+                code: "EMPTY_CSG_RESULT",
+                message: `Part "${prim.name}" was completely removed by boolean cutouts.`,
+              });
+              currentSolid.delete();
+              continue;
+            }
+          } catch {
+            // Fall back to uncut procedural mesh on unexpected CSG failure
+            raw = null;
+          } finally {
+            try {
+              currentSolid.delete();
+            } catch {
+              // already deleted
+            }
+          }
+        }
+      }
+
+      if (!raw) {
+        raw = buildCenteredPrimitiveRaw(prim, sx, sy, sz, segs, false);
+      }
+
+      const matKind: MaterialKind = prim.material ?? "pla";
+      const built = finalizePart(
+        spec.id,
+        prim.id,
+        prim.name,
+        raw,
+        matKind,
+        params,
+        suppressed,
+        { walls: 3, infill: 25, layerHeightMm: 0.2, supports: false },
+        engineUsed,
+      );
+      parts.push(built.part);
+      diagnostics.push(...built.diagnostics);
+
+      const radialAngle = (i / Math.max(1, addPrims.length)) * Math.PI * 2;
+      instances.push({
+        bodyId: prim.id,
+        partId: prim.id,
+        name: prim.name,
+        matrix16: bakedRotationIntoMesh
+          ? makeMatrix16(wx, wy, wz, 0, 0, 0)
+          : makeMatrix16(wx, wy, wz, rx, ry, rz),
+        colorHex: prim.colorHex || "#c4694b",
+        material: matKind,
+        materialLabel: `${matKind.toUpperCase()}`,
+        explodeDir: [Math.cos(radialAngle) * 35, Math.sin(radialAngle) * 35, 18 * (i % 3)],
+      });
+    }
+  } finally {
+    for (const m of subManifolds.values()) {
+      try {
+        m.delete();
+      } catch {
+        // ignore
+      }
+    }
   }
 
   return { parts, instances, diagnostics };

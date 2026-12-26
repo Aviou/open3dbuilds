@@ -1,6 +1,9 @@
 "use client";
 
 // Spec 05 §3A: Top Workspace Navigation & Collaboration Bar
+// Uses container queries (@container) so Download, API Key, and Mode tabs stay visible
+// across 1280px–1920px+ desktop widths, collapsing secondary actions into a More menu
+// whenever horizontal space is tight.
 
 import React, { useState } from "react";
 import {
@@ -12,6 +15,7 @@ import {
   History,
   KeyRound,
   MapPin,
+  MoreHorizontal,
   Play,
   Plus,
   Settings,
@@ -47,6 +51,7 @@ export function TopModeBar() {
 
   const [newViewOpen, setNewViewOpen] = useState(false);
   const [showcaseOpen, setShowcaseOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   // Bumping this counter opens the Export dropdown; each ExportMenu instance owns its own
   // visibility, so Share drives exactly the one in this bar.
   const [exportOpenSignal, setExportOpenSignal] = useState(0);
@@ -76,17 +81,20 @@ export function TopModeBar() {
     );
   };
 
-  const tabs: Array<{ id: WorkspaceMode; label: string; icon: React.ReactNode }> = [
-    { id: "editor", label: "Editor", icon: <SlidersHorizontal className="h-3.5 w-3.5" /> },
-    { id: "try_it", label: "Try it", icon: <Play className="h-3.5 w-3.5" /> },
-    { id: "build_it", label: "Build it", icon: <Hammer className="h-3.5 w-3.5" /> },
-    { id: "stress_test", label: "Stress Test", icon: <Activity className="h-3.5 w-3.5" /> },
+  // Hide Stress Test on custom/imported models that declare no load case or clamp constraints.
+  const allTabs: Array<{ id: WorkspaceMode; label: string; icon: React.ReactNode }> = [
+    { id: "editor", label: "Editor", icon: <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" /> },
+    { id: "try_it", label: "Try it", icon: <Play className="h-3.5 w-3.5 shrink-0" /> },
+    { id: "build_it", label: "Build it", icon: <Hammer className="h-3.5 w-3.5 shrink-0" /> },
+    ...(assemblyId !== "custom"
+      ? [{ id: "stress_test" as const, label: "Stress Test", icon: <Activity className="h-3.5 w-3.5 shrink-0" /> }]
+      : []),
   ];
 
   return (
-    <header className="relative z-30 flex h-[45px] shrink-0 items-center justify-between border-b border-black/8 bg-white px-2.5">
+    <header className="@container relative z-30 flex h-[45px] shrink-0 items-center justify-between gap-1.5 border-b border-black/8 bg-white px-2">
       {/* Left: Home + Mode Segmented Control + New View (+) + Showcase Switcher */}
-      <div className="flex items-center gap-1.5">
+      <div className="flex min-w-0 flex-1 items-center gap-1">
         <button
           type="button"
           data-testid="home-btn"
@@ -94,17 +102,17 @@ export function TopModeBar() {
           title="New build — back to the prompt home screen"
           className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-1.5 text-[12.5px] font-medium text-[#000000cc] transition hover:bg-black/5"
         >
-          <IsoLogoMark className="h-[18px] w-[18px]" />
-          <span className="hidden sm:inline">New</span>
+          <IsoLogoMark className="h-[18px] w-[18px] shrink-0" />
+          <span className="hidden @[1180px]:inline">New</span>
         </button>
         <div className="h-5 w-px shrink-0 bg-black/10" />
 
         <div
           role="tablist"
           aria-label="Workspace modes"
-          className="flex h-8 items-center rounded-lg bg-black/[0.05] p-0.5"
+          className="flex h-8 shrink-0 items-center rounded-lg bg-black/[0.05] p-0.5"
         >
-          {tabs.map((tab) => {
+          {allTabs.map((tab) => {
             const active = mode === tab.id;
             return (
               <button
@@ -114,7 +122,7 @@ export function TopModeBar() {
                 aria-selected={active}
                 data-testid={`mode-tab-${tab.id}`}
                 onClick={() => setMode(tab.id)}
-                className={`flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] px-2 text-[12.5px] font-medium transition-all ${
+                className={`flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] px-1.5 @[1060px]:px-2 text-[12px] @[1060px]:text-[12.5px] font-medium transition-all ${
                   active
                     ? "bg-white text-[#000000e6] shadow-[0_1px_2px_rgba(11,11,11,0.08)]"
                     : "text-[#00000099] hover:text-[#000000e6]"
@@ -128,7 +136,7 @@ export function TopModeBar() {
         </div>
 
         {/* New view (+) — exact 3-option Add View popover */}
-        <div className="relative">
+        <div className="relative shrink-0">
           <button
             type="button"
             data-testid="add-view-btn"
@@ -189,17 +197,20 @@ export function TopModeBar() {
           )}
         </div>
 
-        {/* Built-in Showcase Assembly Picker — all 4 curated examples + any prompt build */}
-        <div className="relative ml-1 border-l border-black/10 pl-2">
+        {/* Built-in Showcase Assembly Picker — truncates gracefully on tighter desktop widths */}
+        <div className="relative min-w-0 border-l border-black/10 pl-1.5">
           <button
             type="button"
             data-testid="showcase-switcher"
             onClick={() => setShowcaseOpen((v) => !v)}
-            className="flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-black/10 bg-[#faf9f5] px-2 text-[12px] font-medium text-[#000000cc] hover:bg-black/5"
+            title={assemblyId === "custom" ? "Custom Build" : SHOWCASE_ASSEMBLIES[assemblyId].title}
+            className="flex h-7 max-w-[130px] @[960px]:max-w-[180px] @[1220px]:max-w-[230px] items-center gap-1 rounded-lg border border-black/10 bg-[#faf9f5] px-2 text-[12px] font-medium text-[#000000cc] hover:bg-black/5"
           >
-            <Sparkles className="h-3.5 w-3.5 text-[#d97757]" />
-            <span>{assemblyId === "custom" ? "Custom Build" : SHOWCASE_ASSEMBLIES[assemblyId].title}</span>
-            <ChevronDown className="h-3 w-3 opacity-60" />
+            <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#d97757]" />
+            <span className="min-w-0 truncate">
+              {assemblyId === "custom" ? "Custom Build" : SHOWCASE_ASSEMBLIES[assemblyId].title}
+            </span>
+            <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
           </button>
 
           {showcaseOpen && (
@@ -220,7 +231,7 @@ export function TopModeBar() {
                       type="button"
                       data-testid={`showcase-item-${id}`}
                       onClick={() => {
-                        loadShowcaseAssembly(id);
+                        void loadShowcaseAssembly(id);
                         setShowcaseOpen(false);
                       }}
                       className={`flex w-full flex-col rounded-lg px-2.5 py-2 text-left hover:bg-black/5 ${
@@ -247,13 +258,13 @@ export function TopModeBar() {
         </div>
       </div>
 
-      {/* Right: Version vN + 3D Pin + Import + API Key + GitHub + Settings + Share + Download */}
+      {/* Right: Version vN + 3D Pin + API Key + (Inline secondary OR More menu) + Download */}
       <div className="flex shrink-0 items-center gap-1">
         <button
           type="button"
           data-testid="versions-btn"
           onClick={() => setVersionsDrawerOpen(!versionsDrawerOpen)}
-          className={`flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-[12px] font-medium font-mono-num transition ${
+          className={`flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-1.5 text-[12px] font-medium font-mono-num transition ${
             versionsDrawerOpen
               ? "bg-[#e7f2fc] text-[#257de0] ring-1 ring-[#257de0]/30"
               : "text-[#000000cc] hover:bg-black/5"
@@ -268,7 +279,7 @@ export function TopModeBar() {
           type="button"
           data-testid="pin-tool-btn"
           onClick={() => setActiveTool(activeTool === "pin_note" ? "select" : "pin_note")}
-          className={`relative flex h-7 w-7 items-center justify-center rounded-lg transition ${
+          className={`relative flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition ${
             activeTool === "pin_note"
               ? "bg-[#2563eb]/15 text-[#1757ac] ring-1 ring-[#2563eb]/40"
               : "text-[#00000099] hover:bg-black/5"
@@ -283,17 +294,18 @@ export function TopModeBar() {
           )}
         </button>
 
+        {/* Inline Import (visible on wide headers >= 1120px) */}
         <button
           type="button"
           data-testid="workbench-import-btn"
           onClick={() => setImportModalOpen(true)}
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#00000099] hover:bg-black/5 hover:text-[#000000e6]"
+          className="hidden @[1120px]:flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#00000099] hover:bg-black/5 hover:text-[#000000e6]"
           title="Import STL / OBJ / 3MF / STEP / SVG / DXF"
         >
           <FileUp className="h-3.5 w-3.5" />
         </button>
 
-        {/* API Key pill — emerald dot + active model once a live test has passed */}
+        {/* API Key pill — always visible, truncates smoothly on tighter widths */}
         <button
           type="button"
           data-testid="workbench-api-key-btn"
@@ -310,26 +322,29 @@ export function TopModeBar() {
           ) : (
             <KeyRound className="h-3.5 w-3.5 shrink-0" />
           )}
-          <span className="max-w-[150px] truncate">{keyVerified ? byokShortLabel(byok) : "API Key"}</span>
+          <span className="max-w-[78px] @[960px]:max-w-[118px] @[1220px]:max-w-[150px] truncate">
+            {keyVerified ? byokShortLabel(byok) : "API Key"}
+          </span>
         </button>
 
+        {/* Inline GitHub / Settings / Share (visible on wide headers >= 1120px) */}
         <a
           data-testid="workbench-github-cta"
           href={GITHUB_REPO_URL}
           target="_blank"
           rel="noopener noreferrer"
-          className="flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#16191d] px-2 text-[12px] font-semibold text-white transition hover:bg-[#2b3038]"
+          className="hidden @[1120px]:flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#16191d] px-2 text-[12px] font-semibold text-white transition hover:bg-[#2b3038]"
           title="open3dbuilds on GitHub"
         >
           <Github className="h-3.5 w-3.5" />
-          <span className="hidden lg:inline">GitHub</span>
+          <span className="hidden @[1240px]:inline">GitHub</span>
         </a>
 
         <button
           type="button"
           data-testid="settings-btn"
           onClick={() => openSettingsModal("general")}
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#00000099] hover:bg-black/5 hover:text-[#000000e6]"
+          className="hidden @[1120px]:flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#00000099] hover:bg-black/5 hover:text-[#000000e6]"
           title="CAD Navigation & Shortcuts Settings"
         >
           <Settings className="h-3.5 w-3.5" />
@@ -339,13 +354,91 @@ export function TopModeBar() {
           type="button"
           data-testid="share-btn"
           onClick={() => void handleShare()}
-          className="flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-black/12 px-2 text-[12px] font-medium text-[#000000e6] hover:bg-black/5"
+          className="hidden @[1120px]:flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-black/12 px-2 text-[12px] font-medium text-[#000000e6] hover:bg-black/5"
           title="Copy this page's link and open the export package dialog"
         >
           <Share2 className="h-3.5 w-3.5" />
-          <span className="hidden lg:inline">Share</span>
+          <span className="hidden @[1240px]:inline">Share</span>
         </button>
 
+        {/* Overflow "More" menu for Import / Share / Settings / GitHub when header < 1120px */}
+        <div className="relative @[1120px]:hidden">
+          <button
+            type="button"
+            data-testid="topbar-more-btn"
+            onClick={() => setMoreOpen((v) => !v)}
+            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition ${
+              moreOpen
+                ? "bg-[#e7f2fc] text-[#257de0]"
+                : "text-[#00000099] hover:bg-black/5 hover:text-[#000000e6]"
+            }`}
+            title="More actions (Import, Share, Settings, GitHub)"
+            aria-label="More actions"
+          >
+            <MoreHorizontal className="h-4 w-4" />
+          </button>
+
+          {moreOpen && (
+            <>
+              <div className="fixed inset-0 z-40" onClick={() => setMoreOpen(false)} />
+              <div
+                data-testid="topbar-more-menu"
+                className="o3d-capsule absolute right-0 top-9 z-50 w-[196px] p-1.5 text-left"
+              >
+                <button
+                  type="button"
+                  data-testid="more-import-btn"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    setImportModalOpen(true);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-medium text-[#000000dd] hover:bg-black/5"
+                >
+                  <FileUp className="h-3.5 w-3.5 text-[#00000088]" />
+                  <span>Import CAD / SVG</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="more-share-btn"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    void handleShare();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-medium text-[#000000dd] hover:bg-black/5"
+                >
+                  <Share2 className="h-3.5 w-3.5 text-[#00000088]" />
+                  <span>Share</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="more-settings-btn"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    openSettingsModal("general");
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-medium text-[#000000dd] hover:bg-black/5"
+                >
+                  <Settings className="h-3.5 w-3.5 text-[#00000088]" />
+                  <span>Settings</span>
+                </button>
+                <div className="my-1 border-t border-black/8" />
+                <a
+                  data-testid="more-github-link"
+                  href={GITHUB_REPO_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => setMoreOpen(false)}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-medium text-[#000000dd] hover:bg-black/5"
+                >
+                  <Github className="h-3.5 w-3.5 text-[#00000088]" />
+                  <span>GitHub</span>
+                </a>
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Download is ALWAYS visible */}
         <ExportMenu openSignal={exportOpenSignal} />
       </div>
     </header>

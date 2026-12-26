@@ -236,8 +236,8 @@ export function ImportModal() {
               </div>
             </div>
             <p className="mt-2 text-[11px] leading-snug text-[#00000077]">
-              SVG user units are not physical sizes, so the outline is uniformly scaled to the width
-              above. DXF coordinates are already real millimetres and are used as-is.
+              SVGs declaring physical units (mm, cm, in) are imported at true scale; unitless SVGs
+              use the fallback width above. DXF coordinates are read directly as millimetres.
             </p>
           </div>
 

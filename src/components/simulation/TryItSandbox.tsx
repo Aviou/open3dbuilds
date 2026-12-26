@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import { SHOWCASE_ASSEMBLIES } from "@/lib/kernel/showcase-assemblies";
+import { CUSTOM_TRY_IT_SCENES } from "@/lib/kernel/custom-metadata";
 import { getTactileCadMaterial } from "@/lib/assets/material-cache";
 import { DeskRoomStage } from "@/components/scenes/DeskRoomStage";
 import { CrispEdgesLayer } from "@/components/viewport/CrispEdgesLayer";
@@ -191,8 +192,8 @@ export function TryItScene3D() {
   const fdmLayersEnabled = useWorkbenchStore((s) => s.fdmLayersEnabled);
   const showEdges = useWorkbenchStore((s) => s.showEdges);
 
-  const def = assemblyId !== "custom" ? SHOWCASE_ASSEMBLIES[assemblyId] : SHOWCASE_ASSEMBLIES["phone-stand"];
-  const sceneSpec = def.tryItScenes.find((s) => s.id === tryItSceneId) ?? def.tryItScenes[0];
+  const tryItScenes = assemblyId !== "custom" ? SHOWCASE_ASSEMBLIES[assemblyId].tryItScenes : CUSTOM_TRY_IT_SCENES;
+  const sceneSpec = tryItScenes.find((s) => s.id === tryItSceneId) ?? tryItScenes[0];
 
   const assemblyGroupRef = useRef<THREE.Group>(null);
   const shadowDecalRef = useRef<THREE.Mesh>(null);
@@ -931,8 +932,8 @@ export function TryItOverlayUI() {
 
   if (mode !== "try_it") return null;
 
-  const def = assemblyId !== "custom" ? SHOWCASE_ASSEMBLIES[assemblyId] : SHOWCASE_ASSEMBLIES["phone-stand"];
-  const activeScene = def.tryItScenes.find((s) => s.id === tryItSceneId) ?? def.tryItScenes[0];
+  const tryItScenes = assemblyId !== "custom" ? SHOWCASE_ASSEMBLIES[assemblyId].tryItScenes : CUSTOM_TRY_IT_SCENES;
+  const activeScene = tryItScenes.find((s) => s.id === tryItSceneId) ?? tryItScenes[0];
 
   return (
     <>
@@ -969,7 +970,7 @@ export function TryItOverlayUI() {
 
         <div className="o3d-capsule flex h-10 items-center gap-1 p-1">
           <div className="flex items-center rounded-md bg-black/[0.05] p-0.5">
-            {def.tryItScenes.map((sc) => (
+            {tryItScenes.map((sc) => (
               <button
                 key={sc.id}
                 type="button"

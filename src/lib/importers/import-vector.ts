@@ -110,25 +110,83 @@ function extrudeProfile(
   name: string,
   unitsNote: string,
 ): RawImportedMesh {
-  // Stitch each hole into the perimeter with a bridge so a single simple polygon remains.
+  // Stitch each hole into the perimeter using the Eberly visible-bridge algorithm
+  // (holes processed rightmost-first so earlier bridges never obstruct later ones).
+  const sortedHoles = holes
+    .map((hole) => {
+      let hStart = 0;
+      for (let i = 1; i < hole.length; i++) if (hole[i][0] > hole[hStart][0]) hStart = i;
+      return { hole, hStart, maxX: hole[hStart][0] };
+    })
+    .sort((a, b) => b.maxX - a.maxX);
+
   let ring = perimeter.slice();
-  for (const hole of holes) {
-    // Bridge from the hole's rightmost vertex to the nearest perimeter vertex.
-    let hStart = 0;
-    for (let i = 1; i < hole.length; i++) if (hole[i][0] > hole[hStart][0]) hStart = i;
-    let best = 0;
-    let bestD = Infinity;
+  for (const { hole, hStart } of sortedHoles) {
+    const M = hole[hStart];
+    // Cast a +X ray from M to find the closest intersecting ring edge.
+    let bestT = Infinity;
+    let bestEdgeIdx = -1;
     for (let i = 0; i < ring.length; i++) {
-      const d = (ring[i][0] - hole[hStart][0]) ** 2 + (ring[i][1] - hole[hStart][1]) ** 2;
-      if (d < bestD) {
-        bestD = d;
-        best = i;
+      const a = ring[i];
+      const b = ring[(i + 1) % ring.length];
+      // Only consider edges whose y-span straddles M[1] and cross to the right of M[0].
+      if ((a[1] > M[1]) === (b[1] > M[1])) continue;
+      const t = a[0] + ((M[1] - a[1]) * (b[0] - a[0])) / (b[1] - a[1]) - M[0];
+      if (t >= -1e-7 && t < bestT) {
+        bestT = t;
+        bestEdgeIdx = i;
       }
     }
+
+    let best = 0;
+    if (bestEdgeIdx >= 0) {
+      const aIdx = bestEdgeIdx;
+      const bIdx = (bestEdgeIdx + 1) % ring.length;
+      const P: [number, number] = [M[0] + bestT, M[1]];
+      // Pick the endpoint of the hit edge with greater X as the initial candidate vertex V.
+      let vIdx = ring[aIdx][0] >= ring[bIdx][0] ? aIdx : bIdx;
+      const V = ring[vIdx];
+
+      // Check if any ring vertex lies strictly inside triangle (M, P, V); if so pick the one
+      // making the smallest angle with the +X ray from M.
+      const area2 = (p: [number, number], q: [number, number], r: [number, number]) =>
+        (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+      const triArea = area2(M, P, V);
+      if (Math.abs(triArea) > 1e-9) {
+        const sgn = triArea > 0 ? 1 : -1;
+        let minTan = Infinity;
+        for (let i = 0; i < ring.length; i++) {
+          if (i === vIdx) continue;
+          const R = ring[i];
+          if (R[0] < M[0] - 1e-7) continue;
+          if (
+            sgn * area2(M, P, R) >= -1e-9 &&
+            sgn * area2(P, V, R) >= -1e-9 &&
+            sgn * area2(V, M, R) >= -1e-9
+          ) {
+            const tan = Math.abs(R[1] - M[1]) / Math.max(1e-9, R[0] - M[0]);
+            if (tan < minTan) {
+              minTan = tan;
+              vIdx = i;
+            }
+          }
+        }
+      }
+      best = vIdx;
+    } else {
+      // Fallback: nearest ring vertex with x >= M[0]
+      let bestD = Infinity;
+      for (let i = 0; i < ring.length; i++) {
+        const d = (ring[i][0] - M[0]) ** 2 + (ring[i][1] - M[1]) ** 2;
+        if (d < bestD) {
+          bestD = d;
+          best = i;
+        }
+      }
+    }
+
     const rotated = hole.slice(hStart).concat(hole.slice(0, hStart));
-    ring = ring
-      .slice(0, best + 1)
-      .concat(rotated, [rotated[0]], ring.slice(best));
+    ring = ring.slice(0, best + 1).concat(rotated, [rotated[0]], ring.slice(best));
   }
 
   const capTris = triangulateCcw(ring);
@@ -136,29 +194,59 @@ function extrudeProfile(
     throw new ImportError("Could not triangulate this outline — it may self-intersect.");
   }
 
-  const n = ring.length;
+  // Deduplicate bridged vertices so cap triangles and side walls share exact vertex indices,
+  // and emit side walls ONLY along the true perimeter & hole boundaries (never along synthetic
+  // bridge cuts), guaranteeing a 100% watertight 2-manifold solid.
+  const uniqPts: Array<[number, number]> = [];
+  const ptKeyMap = new Map<string, number>();
+  const getVertIdx = (p: [number, number]): number => {
+    const k = `${Math.round(p[0] * 1e5)},${Math.round(p[1] * 1e5)}`;
+    let idx = ptKeyMap.get(k);
+    if (idx === undefined) {
+      idx = uniqPts.length;
+      ptKeyMap.set(k, idx);
+      uniqPts.push(p);
+    }
+    return idx;
+  };
+
+  const ringToUniq = ring.map(getVertIdx);
+  const perimIdx = perimeter.map(getVertIdx);
+  const holeIdxs = holes.map((h) => h.map(getVertIdx));
+
+  const n = uniqPts.length;
   const positions = new Float32Array(n * 6);
   for (let i = 0; i < n; i++) {
-    positions[i * 3] = ring[i][0];
-    positions[i * 3 + 1] = ring[i][1];
+    positions[i * 3] = uniqPts[i][0];
+    positions[i * 3 + 1] = uniqPts[i][1];
     positions[i * 3 + 2] = 0;
-    positions[(n + i) * 3] = ring[i][0];
-    positions[(n + i) * 3 + 1] = ring[i][1];
+    positions[(n + i) * 3] = uniqPts[i][0];
+    positions[(n + i) * 3 + 1] = uniqPts[i][1];
     positions[(n + i) * 3 + 2] = thickness;
   }
 
   const indices: number[] = [];
   // Bottom cap, wound downward; top cap, wound upward.
   for (let i = 0; i < capTris.length; i += 3) {
-    indices.push(capTris[i], capTris[i + 2], capTris[i + 1]);
-    indices.push(n + capTris[i], n + capTris[i + 1], n + capTris[i + 2]);
+    const a = ringToUniq[capTris[i]];
+    const b = ringToUniq[capTris[i + 1]];
+    const c = ringToUniq[capTris[i + 2]];
+    if (a === b || b === c || c === a) continue;
+    indices.push(a, c, b);
+    indices.push(n + a, n + b, n + c);
   }
-  // Side walls.
-  for (let i = 0; i < n; i++) {
-    const j = (i + 1) % n;
-    indices.push(i, j, n + j);
-    indices.push(i, n + j, n + i);
-  }
+  // True side walls: outer perimeter (CCW -> outward) and each hole loop (CW -> inward into bore).
+  const emitLoopWalls = (loop: number[]) => {
+    for (let i = 0; i < loop.length; i++) {
+      const a = loop[i];
+      const b = loop[(i + 1) % loop.length];
+      if (a === b) continue;
+      indices.push(a, b, n + b);
+      indices.push(a, n + b, n + a);
+    }
+  };
+  emitLoopWalls(perimIdx);
+  for (const hLoop of holeIdxs) emitLoopWalls(hLoop);
 
   return { name, positions, indices: Uint32Array.from(indices), unitsNote };
 }
@@ -184,6 +272,28 @@ function perimeterAndHoles(outlines: Outline[]): {
 
 // --- SVG --------------------------------------------------------------------------------
 
+/** Removes consecutive duplicate points and trailing point equal to start. */
+function cleanClosedLoop(pts: Array<[number, number]>): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  for (const p of pts) {
+    if (out.length === 0) {
+      out.push(p);
+    } else {
+      const prev = out[out.length - 1];
+      if (Math.hypot(p[0] - prev[0], p[1] - prev[1]) > 1e-6) {
+        out.push(p);
+      }
+    }
+  }
+  while (
+    out.length > 1 &&
+    Math.hypot(out[0][0] - out[out.length - 1][0], out[0][1] - out[out.length - 1][1]) <= 1e-6
+  ) {
+    out.pop();
+  }
+  return out;
+}
+
 /** Samples a cubic Bézier into line segments. */
 function sampleCubic(
   p0: [number, number],
@@ -203,123 +313,370 @@ function sampleCubic(
   }
 }
 
+/** Samples a quadratic Bézier into line segments. */
+function sampleQuad(
+  p0: [number, number],
+  p1: [number, number],
+  p2: [number, number],
+  out: Array<[number, number]>,
+  segs = 12,
+): void {
+  for (let i = 1; i <= segs; i++) {
+    const t = i / segs;
+    const u = 1 - t;
+    out.push([
+      u * u * p0[0] + 2 * u * t * p1[0] + t * t * p2[0],
+      u * u * p0[1] + 2 * u * t * p1[1] + t * t * p2[1],
+    ]);
+  }
+}
+
+/**
+ * Samples an SVG elliptical arc (W3C SVG 1.1 F.6.5 endpoint-to-center parameterization),
+ * subdividing by sweep angle (~7.5° per segment) so circular holes and rounded corners
+ * remain smooth closed polygons.
+ */
+function sampleSvgArc(
+  start: [number, number],
+  rxIn: number,
+  ryIn: number,
+  xAxisRotDeg: number,
+  largeArcFlag: number,
+  sweepFlag: number,
+  end: [number, number],
+  out: Array<[number, number]>,
+): void {
+  const [x1, y1] = start;
+  const [x2, y2] = end;
+  if (Math.hypot(x2 - x1, y2 - y1) < 1e-8) return;
+  let rx = Math.abs(rxIn);
+  let ry = Math.abs(ryIn);
+  if (rx < 1e-8 || ry < 1e-8) {
+    out.push(end);
+    return;
+  }
+
+  const phi = (xAxisRotDeg * Math.PI) / 180;
+  const cosP = Math.cos(phi);
+  const sinP = Math.sin(phi);
+
+  const dx2 = (x1 - x2) * 0.5;
+  const dy2 = (y1 - y2) * 0.5;
+  const x1p = cosP * dx2 + sinP * dy2;
+  const y1p = -sinP * dx2 + cosP * dy2;
+
+  // Ensure radii are large enough to connect start and end
+  const lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+  if (lambda > 1) {
+    const s = Math.sqrt(lambda);
+    rx *= s;
+    ry *= s;
+  }
+
+  const rx2 = rx * rx;
+  const ry2 = ry * ry;
+  const x1p2 = x1p * x1p;
+  const y1p2 = y1p * y1p;
+  const den = rx2 * y1p2 + ry2 * x1p2;
+  const num = Math.max(0, rx2 * ry2 - den);
+  const coef = (largeArcFlag === sweepFlag ? -1 : 1) * Math.sqrt(den > 1e-12 ? num / den : 0);
+  const cxp = coef * ((rx * y1p) / ry);
+  const cyp = coef * (-(ry * x1p) / rx);
+
+  const cx = cosP * cxp - sinP * cyp + (x1 + x2) * 0.5;
+  const cy = sinP * cxp + cosP * cyp + (y1 + y2) * 0.5;
+
+  const vecAngle = (ux: number, uy: number, vx: number, vy: number) => {
+    const dot = ux * vx + uy * vy;
+    const mag = Math.hypot(ux, uy) * Math.hypot(vx, vy);
+    const ratio = mag > 1e-12 ? Math.max(-1, Math.min(1, dot / mag)) : 1;
+    const sign = ux * vy - uy * vx < 0 ? -1 : 1;
+    return sign * Math.acos(ratio);
+  };
+
+  const vx1 = (x1p - cxp) / rx;
+  const vy1 = (y1p - cyp) / ry;
+  const vx2 = (-x1p - cxp) / rx;
+  const vy2 = (-y1p - cyp) / ry;
+
+  const theta1 = vecAngle(1, 0, vx1, vy1);
+  let dTheta = vecAngle(vx1, vy1, vx2, vy2);
+  if (!sweepFlag && dTheta > 0) dTheta -= Math.PI * 2;
+  if (sweepFlag && dTheta < 0) dTheta += Math.PI * 2;
+
+  const segs = Math.max(4, Math.ceil(Math.abs(dTheta) / (Math.PI / 24)));
+  for (let i = 1; i <= segs; i++) {
+    const a = theta1 + (dTheta * i) / segs;
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    out.push([cx + cosP * rx * ca - sinP * ry * sa, cy + sinP * rx * ca + cosP * ry * sa]);
+  }
+}
+
 /**
  * Flattens one SVG path `d` attribute into closed polylines.
  *
- * Supports the commands that actually appear in exported outlines: M/L/H/V/C/S/Z in both
- * absolute and relative form. Quadratic and arc segments are approximated by their chord,
- * which is called out in the import warnings rather than silently pretended away.
+ * Implements the full SVG 1.1 path command set: M/L/H/V/C/S/Q/T/A/Z (absolute & relative),
+ * including repeated implicit parameters and compact arc flags (`a5 5 0 1010 0`).
  */
 function flattenPathData(d: string): { loops: Array<Array<[number, number]>>; approximated: boolean } {
-  const tokens = d.match(/[MmLlHhVvCcSsQqTtAaZz]|-?[\d.]+(?:e-?\d+)?/g) ?? [];
   const loops: Array<Array<[number, number]>> = [];
   let current: Array<[number, number]> = [];
   let cursor: [number, number] = [0, 0];
   let start: [number, number] = [0, 0];
-  let lastControl: [number, number] | null = null;
-  let approximated = false;
-  let i = 0;
+  let lastCubicCtrl: [number, number] | null = null;
+  let lastQuadCtrl: [number, number] | null = null;
 
-  const num = () => Number(tokens[i++]);
+  let pos = 0;
+  const len = d.length;
+  const skipSep = () => {
+    while (pos < len && /[\s,]/.test(d[pos])) pos++;
+  };
+  const hasNumberAhead = (): boolean => {
+    skipSep();
+    if (pos >= len) return false;
+    const ch = d[pos];
+    return (ch >= "0" && ch <= "9") || ch === "-" || ch === "+" || ch === ".";
+  };
+  const readNumber = (): number => {
+    skipSep();
+    const m = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/.exec(d.slice(pos));
+    if (!m) return NaN;
+    pos += m[0].length;
+    return Number(m[0]);
+  };
+  const readFlag = (): number => {
+    skipSep();
+    if (pos < len && (d[pos] === "0" || d[pos] === "1")) {
+      return Number(d[pos++]);
+    }
+    return readNumber() ? 1 : 0;
+  };
   const closeLoop = () => {
-    if (current.length > 2) loops.push(current);
+    const cleaned = cleanClosedLoop(current);
+    if (cleaned.length >= 3) loops.push(cleaned);
     current = [];
   };
 
-  while (i < tokens.length) {
-    const cmd = tokens[i++];
+  let cmd = "";
+  while (pos < len) {
+    skipSep();
+    if (pos >= len) break;
+    if (/[A-Za-z]/.test(d[pos])) {
+      cmd = d[pos++];
+    } else if (!cmd) {
+      break;
+    }
+
     const rel = cmd === cmd.toLowerCase();
-    switch (cmd.toUpperCase()) {
+    const upper = cmd.toUpperCase();
+
+    if (upper === "Z") {
+      closeLoop();
+      cursor = start;
+      lastCubicCtrl = null;
+      lastQuadCtrl = null;
+      cmd = "";
+      continue;
+    }
+
+    if (!hasNumberAhead()) {
+      cmd = "";
+      continue;
+    }
+
+    switch (upper) {
       case "M": {
         closeLoop();
-        const x = num();
-        const y = num();
+        const x = readNumber();
+        const y = readNumber();
+        if (!Number.isFinite(x) || !Number.isFinite(y)) break;
         cursor = rel ? [cursor[0] + x, cursor[1] + y] : [x, y];
         start = cursor;
         current = [cursor];
-        lastControl = null;
+        lastCubicCtrl = null;
+        lastQuadCtrl = null;
+        // Per SVG spec, additional coordinate pairs after M/m are implicit L/l commands.
+        cmd = rel ? "l" : "L";
         break;
       }
       case "L": {
-        const x = num();
-        const y = num();
+        const x = readNumber();
+        const y = readNumber();
+        if (!Number.isFinite(x) || !Number.isFinite(y)) break;
         cursor = rel ? [cursor[0] + x, cursor[1] + y] : [x, y];
         current.push(cursor);
-        lastControl = null;
+        lastCubicCtrl = null;
+        lastQuadCtrl = null;
         break;
       }
       case "H": {
-        const x = num();
+        const x = readNumber();
+        if (!Number.isFinite(x)) break;
         cursor = [rel ? cursor[0] + x : x, cursor[1]];
         current.push(cursor);
-        lastControl = null;
+        lastCubicCtrl = null;
+        lastQuadCtrl = null;
         break;
       }
       case "V": {
-        const y = num();
+        const y = readNumber();
+        if (!Number.isFinite(y)) break;
         cursor = [cursor[0], rel ? cursor[1] + y : y];
         current.push(cursor);
-        lastControl = null;
+        lastCubicCtrl = null;
+        lastQuadCtrl = null;
         break;
       }
       case "C": {
-        const c1: [number, number] = rel
-          ? [cursor[0] + num(), cursor[1] + num()]
-          : [num(), num()];
-        const c2: [number, number] = rel
-          ? [cursor[0] + num(), cursor[1] + num()]
-          : [num(), num()];
-        const end: [number, number] = rel ? [cursor[0] + num(), cursor[1] + num()] : [num(), num()];
+        const x1 = readNumber(), y1 = readNumber();
+        const x2 = readNumber(), y2 = readNumber();
+        const x = readNumber(), y = readNumber();
+        if (!Number.isFinite(y)) break;
+        const c1: [number, number] = rel ? [cursor[0] + x1, cursor[1] + y1] : [x1, y1];
+        const c2: [number, number] = rel ? [cursor[0] + x2, cursor[1] + y2] : [x2, y2];
+        const end: [number, number] = rel ? [cursor[0] + x, cursor[1] + y] : [x, y];
         sampleCubic(cursor, c1, c2, end, current);
-        lastControl = c2;
+        lastCubicCtrl = c2;
+        lastQuadCtrl = null;
         cursor = end;
         break;
       }
       case "S": {
-        const c2: [number, number] = rel
-          ? [cursor[0] + num(), cursor[1] + num()]
-          : [num(), num()];
-        const end: [number, number] = rel ? [cursor[0] + num(), cursor[1] + num()] : [num(), num()];
-        const c1: [number, number] = lastControl
-          ? [2 * cursor[0] - lastControl[0], 2 * cursor[1] - lastControl[1]]
+        const x2 = readNumber(), y2 = readNumber();
+        const x = readNumber(), y = readNumber();
+        if (!Number.isFinite(y)) break;
+        const c1: [number, number] = lastCubicCtrl
+          ? [2 * cursor[0] - lastCubicCtrl[0], 2 * cursor[1] - lastCubicCtrl[1]]
           : cursor;
+        const c2: [number, number] = rel ? [cursor[0] + x2, cursor[1] + y2] : [x2, y2];
+        const end: [number, number] = rel ? [cursor[0] + x, cursor[1] + y] : [x, y];
         sampleCubic(cursor, c1, c2, end, current);
-        lastControl = c2;
+        lastCubicCtrl = c2;
+        lastQuadCtrl = null;
         cursor = end;
         break;
       }
-      case "Q":
-      case "T":
-      case "A": {
-        // Approximated by its chord; reported in the warnings.
-        approximated = true;
-        const coordCount = cmd.toUpperCase() === "A" ? 7 : cmd.toUpperCase() === "Q" ? 4 : 2;
-        const coords: number[] = [];
-        for (let k = 0; k < coordCount; k++) coords.push(num());
-        const ex = coords[coordCount - 2];
-        const ey = coords[coordCount - 1];
-        cursor = rel ? [cursor[0] + ex, cursor[1] + ey] : [ex, ey];
-        current.push(cursor);
-        lastControl = null;
+      case "Q": {
+        const x1 = readNumber(), y1 = readNumber();
+        const x = readNumber(), y = readNumber();
+        if (!Number.isFinite(y)) break;
+        const c1: [number, number] = rel ? [cursor[0] + x1, cursor[1] + y1] : [x1, y1];
+        const end: [number, number] = rel ? [cursor[0] + x, cursor[1] + y] : [x, y];
+        sampleQuad(cursor, c1, end, current);
+        lastQuadCtrl = c1;
+        lastCubicCtrl = null;
+        cursor = end;
         break;
       }
-      case "Z": {
-        current.push(start);
-        closeLoop();
-        cursor = start;
-        lastControl = null;
+      case "T": {
+        const x = readNumber(), y = readNumber();
+        if (!Number.isFinite(y)) break;
+        const c1: [number, number] = lastQuadCtrl
+          ? [2 * cursor[0] - lastQuadCtrl[0], 2 * cursor[1] - lastQuadCtrl[1]]
+          : cursor;
+        const end: [number, number] = rel ? [cursor[0] + x, cursor[1] + y] : [x, y];
+        sampleQuad(cursor, c1, end, current);
+        lastQuadCtrl = c1;
+        lastCubicCtrl = null;
+        cursor = end;
+        break;
+      }
+      case "A": {
+        const rx = readNumber();
+        const ry = readNumber();
+        const rot = readNumber();
+        const largeArc = readFlag();
+        const sweep = readFlag();
+        const ex = readNumber();
+        const ey = readNumber();
+        if (!Number.isFinite(ey)) break;
+        const end: [number, number] = rel ? [cursor[0] + ex, cursor[1] + ey] : [ex, ey];
+        sampleSvgArc(cursor, rx, ry, rot, largeArc, sweep, end, current);
+        cursor = end;
+        lastCubicCtrl = null;
+        lastQuadCtrl = null;
         break;
       }
       default:
+        cmd = "";
         break;
     }
   }
   closeLoop();
-  return { loops, approximated };
+  return { loops, approximated: false };
+}
+
+/** Parses a physical SVG CSS length (mm, cm, in, pt, pc) into millimetres, or null if unitless/px/%. */
+function parsePhysicalLengthMm(raw: string | undefined): { mm: number; unit: string } | null {
+  if (!raw) return null;
+  const m = /^\s*([+-]?(?:\d+\.?\d*|\.\d+))\s*(mm|cm|in|pt|pc)\s*$/i.exec(raw);
+  if (!m) return null;
+  const val = Number(m[1]);
+  if (!Number.isFinite(val) || val <= 0) return null;
+  const unit = m[2].toLowerCase();
+  const factor: Record<string, number> = {
+    mm: 1,
+    cm: 10,
+    in: 25.4,
+    pt: 25.4 / 72,
+    pc: 25.4 / 6,
+  };
+  return { mm: val * factor[unit], unit };
+}
+
+/** Detects physical mm scale from the root `<svg>` width/height/viewBox attributes. */
+function detectSvgPhysicalScale(
+  text: string,
+  srcWidth: number,
+): { scaleX: number; scaleY: number; unitLabel: string } | null {
+  const svgTag = /<svg\b([^>]*)>/i.exec(text)?.[1];
+  if (!svgTag) return null;
+
+  const attr = (name: string) =>
+    new RegExp(`\\b${name}\\s*=\\s*["']([^"']+)["']`, "i").exec(svgTag)?.[1];
+
+  const wPhys = parsePhysicalLengthMm(attr("width"));
+  const hPhys = parsePhysicalLengthMm(attr("height"));
+  if (!wPhys && !hPhys) return null;
+
+  const vbRaw = attr("viewBox");
+  if (vbRaw) {
+    const nums = vbRaw
+      .trim()
+      .split(/[\s,]+/)
+      .map(Number)
+      .filter(Number.isFinite);
+    if (nums.length === 4 && nums[2] > 0 && nums[3] > 0) {
+      const sx = wPhys ? wPhys.mm / nums[2] : hPhys!.mm / nums[3];
+      const sy = hPhys ? hPhys.mm / nums[3] : sx;
+      return {
+        scaleX: sx,
+        scaleY: sy,
+        unitLabel: `${wPhys ? `${wPhys.mm.toFixed(1)} mm` : ""}${wPhys && hPhys ? " × " : ""}${hPhys ? `${hPhys.mm.toFixed(1)} mm` : ""} (${wPhys?.unit ?? hPhys?.unit} from <svg>)`,
+      };
+    }
+  }
+
+  // No viewBox: if geometry coordinates look like CSS px (96 dpi = 3.7795 px/mm) convert from px;
+  // otherwise CAD-exported SVGs with width="60mm" use 1 user unit = 1 mm directly.
+  if (wPhys) {
+    const pxExpected = wPhys.mm * (96 / 25.4);
+    const scale =
+      srcWidth > wPhys.mm * 2.5 && Math.abs(srcWidth - pxExpected) < pxExpected * 0.25
+        ? 25.4 / 96
+        : 1;
+    return {
+      scaleX: scale,
+      scaleY: scale,
+      unitLabel: `physical ${wPhys.unit} from <svg> header`,
+    };
+  }
+  return { scaleX: 1, scaleY: 1, unitLabel: `physical ${hPhys!.unit} from <svg> header` };
 }
 
 export interface VectorImportOptions {
-  /** Target overall width in mm; the profile is uniformly scaled to it. */
+  /** Fallback overall width in mm when the SVG has no physical units (mm/cm/in). */
   widthMm: number;
   /** Extrusion height in mm. */
   extrudeThicknessMm: number;
@@ -328,9 +685,8 @@ export interface VectorImportOptions {
 /**
  * Imports closed SVG outlines as one extruded solid.
  *
- * SVG user units are meaningless as physical sizes, so the profile is calibrated: it is
- * uniformly scaled until its overall width equals `widthMm`, and Y is flipped because SVG's
- * Y axis points down while CAD's points up.
+ * When the `<svg>` declares physical units (`mm`, `cm`, `in`, `pt`, `pc`), those real-world
+ * dimensions are honoured directly; unitless/pixel SVGs fall back to `opts.widthMm`.
  */
 export function importSvg(
   text: string,
@@ -343,21 +699,22 @@ export function importSvg(
 
   const warnings: string[] = [];
   const outlines: Outline[] = [];
-  let anyApproximated = false;
 
-  const pathRe = /<path\b[^>]*\bd\s*=\s*"([^"]+)"/g;
+  const pathRe = /<path\b[^>]*\bd\s*=\s*["']([^"']+)["']/gi;
   let m: RegExpExecArray | null;
   while ((m = pathRe.exec(text)) !== null) {
-    const { loops, approximated } = flattenPathData(m[1]);
-    anyApproximated = anyApproximated || approximated;
-    for (const pts of loops) outlines.push({ pts, signedArea: signedArea(pts) });
+    const { loops } = flattenPathData(m[1]);
+    for (const pts of loops) {
+      const area = signedArea(pts);
+      if (Math.abs(area) > 1e-6) outlines.push({ pts, signedArea: area });
+    }
   }
 
-  // Plain rects and circles are common in laser-cut and gasket drawings.
-  const rectRe = /<rect\b([^>]*)\/?>/g;
+  // Plain rects, circles, ellipses, and polygons are common in laser-cut and gasket drawings.
+  const rectRe = /<rect\b([^>]*)\/?>/gi;
   while ((m = rectRe.exec(text)) !== null) {
     const tag = m[1];
-    const g = (k: string) => Number(new RegExp(`${k}\\s*=\\s*"([^"]*)"`).exec(tag)?.[1] ?? 0);
+    const g = (k: string) => Number(new RegExp(`\\b${k}\\s*=\\s*["']([^"']*)["']`).exec(tag)?.[1]?.replace(/[a-z%]+$/i, "") ?? 0);
     const [x, y, w, h] = [g("x"), g("y"), g("width"), g("height")];
     if (w > 0 && h > 0) {
       const pts: Array<[number, number]> = [
@@ -369,10 +726,10 @@ export function importSvg(
       outlines.push({ pts, signedArea: signedArea(pts) });
     }
   }
-  const circleRe = /<circle\b([^>]*)\/?>/g;
+  const circleRe = /<circle\b([^>]*)\/?>/gi;
   while ((m = circleRe.exec(text)) !== null) {
     const tag = m[1];
-    const g = (k: string) => Number(new RegExp(`${k}\\s*=\\s*"([^"]*)"`).exec(tag)?.[1] ?? 0);
+    const g = (k: string) => Number(new RegExp(`\\b${k}\\s*=\\s*["']([^"']*)["']`).exec(tag)?.[1]?.replace(/[a-z%]+$/i, "") ?? 0);
     const [cx, cy, r] = [g("cx"), g("cy"), g("r")];
     if (r > 0) {
       const pts: Array<[number, number]> = [];
@@ -383,36 +740,69 @@ export function importSvg(
       outlines.push({ pts, signedArea: signedArea(pts) });
     }
   }
+  const ellipseRe = /<ellipse\b([^>]*)\/?>/gi;
+  while ((m = ellipseRe.exec(text)) !== null) {
+    const tag = m[1];
+    const g = (k: string) => Number(new RegExp(`\\b${k}\\s*=\\s*["']([^"']*)["']`).exec(tag)?.[1]?.replace(/[a-z%]+$/i, "") ?? 0);
+    const [cx, cy, rx, ry] = [g("cx"), g("cy"), g("rx"), g("ry")];
+    if (rx > 0 && ry > 0) {
+      const pts: Array<[number, number]> = [];
+      for (let k = 0; k < 48; k++) {
+        const a = (k / 48) * Math.PI * 2;
+        pts.push([cx + Math.cos(a) * rx, cy + Math.sin(a) * ry]);
+      }
+      outlines.push({ pts, signedArea: signedArea(pts) });
+    }
+  }
+  const polyRe = /<polygon\b[^>]*\bpoints\s*=\s*["']([^"']+)["']/gi;
+  while ((m = polyRe.exec(text)) !== null) {
+    const nums = (m[1].match(/[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/g) ?? []).map(Number);
+    const pts: Array<[number, number]> = [];
+    for (let k = 0; k + 1 < nums.length; k += 2) pts.push([nums[k], nums[k + 1]]);
+    const cleaned = cleanClosedLoop(pts);
+    if (cleaned.length >= 3) {
+      const area = signedArea(cleaned);
+      if (Math.abs(area) > 1e-6) outlines.push({ pts: cleaned, signedArea: area });
+    }
+  }
 
   if (outlines.length === 0) {
     throw new ImportError("No closed outlines found in this SVG. Convert strokes to paths first.");
   }
-  if (anyApproximated) {
-    warnings.push("Quadratic and arc segments were approximated by straight chords.");
-  }
 
   const { perimeter, holes } = perimeterAndHoles(outlines);
 
-  // Calibrate to the requested physical width and flip SVG's downward Y axis.
   const allPts = [perimeter, ...holes].flat();
   const minX = Math.min(...allPts.map((p) => p[0]));
   const maxX = Math.max(...allPts.map((p) => p[0]));
   const minY = Math.min(...allPts.map((p) => p[1]));
   const maxY = Math.max(...allPts.map((p) => p[1]));
   const srcWidth = Math.max(1e-6, maxX - minX);
-  const scale = opts.widthMm / srcWidth;
+
+  const phys = detectSvgPhysicalScale(text, srcWidth);
+  const scaleX = phys ? phys.scaleX : opts.widthMm / srcWidth;
+  const scaleY = phys ? phys.scaleY : scaleX;
+
   const cx = (minX + maxX) / 2;
   const cy = (minY + maxY) / 2;
   const map = (pts: Array<[number, number]>): Array<[number, number]> =>
-    pts.map(([x, y]) => [(x - cx) * scale, -(y - cy) * scale] as [number, number]);
+    pts.map(([x, y]) => [(x - cx) * scaleX, -(y - cy) * scaleY] as [number, number]);
 
   // Flipping Y reverses the winding, so re-derive perimeter and holes after mapping.
   const mappedPerimeter = map(perimeter).reverse();
   const mappedHoles = holes.map((h) => map(h).reverse());
 
-  warnings.push(
-    `Scaled to ${opts.widthMm} mm wide × ${(((maxY - minY) * scale)).toFixed(1)} mm deep (SVG units are not physical).`,
-  );
+  const finalW = (maxX - minX) * scaleX;
+  const finalD = (maxY - minY) * scaleY;
+  const unitsNote = phys
+    ? `SVG physical units preserved (${finalW.toFixed(1)} × ${finalD.toFixed(1)} mm via ${phys.unitLabel})`
+    : `SVG unitless coordinates calibrated to ${opts.widthMm} mm overall width`;
+
+  if (!phys) {
+    warnings.push(
+      `No physical units found in SVG — scaled to ${finalW.toFixed(1)} mm wide × ${finalD.toFixed(1)} mm deep.`,
+    );
+  }
 
   return {
     meshes: [
@@ -421,7 +811,7 @@ export function importSvg(
         mappedHoles,
         opts.extrudeThicknessMm,
         fileName.replace(/\.svg$/i, ""),
-        `SVG user units calibrated to ${opts.widthMm} mm overall width`,
+        unitsNote,
       ),
     ],
     warnings,

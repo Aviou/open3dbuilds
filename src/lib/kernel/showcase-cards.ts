@@ -47,7 +47,7 @@ export const SHOWCASE_CARDS: ShowcaseCard[] = [
     description:
       "Knurled M14 thumbscrew on a real helical thread, 0.35 mm running fits and a ribbed headband cradle.",
     partCount: 5,
-    massGrams: 68,
+    massGrams: 67,
     previewImage: "/examples/headphone-clamp.webp",
     tags: ["Editor", "Try it", "Build it", "FEA"],
     accentHex: "#c4694b",
@@ -57,7 +57,7 @@ export const SHOWCASE_CARDS: ShowcaseCard[] = [
     title: "Planetary Gear Fidget Bearing",
     description: "True involute flanks, 0.35 mm backlash and live counter-rotating planetary kinematics.",
     partCount: 7,
-    massGrams: 26,
+    massGrams: 24,
     previewImage: "/examples/planetary-gear.webp",
     tags: ["Editor", "Try it", "Build it", "FEA"],
     accentHex: "#3e4652",

@@ -113,6 +113,7 @@ function buildMakeMarkdown(
   opts: KitOptions,
   printedBbox: [number, number, number, number, number, number],
   printedMassGrams: number,
+  skippedArtifacts: string[] = [],
 ): string {
   const partMap = new Map(parts.map((p) => [p.partId, p]));
   const counts = new Map<string, number>();
@@ -187,12 +188,16 @@ function buildMakeMarkdown(
     "- `index.html` — offline 3D viewer (orbit, zoom, exploded view, part list)",
     "- `files/parts/*.stl` — one printable STL per part, flattened to the bed",
     "- `files/plate-01.3mf` — slicer-ready plate with print settings baked in",
-    "- `files/assembly.step` — ISO 10303-21 AP242 B-Rep for SolidWorks / Fusion / FreeCAD",
+    "- `files/assembly.step` — ISO 10303-21 AP242 faceted solid for SolidWorks / Fusion / FreeCAD",
     "- `files/template-1to1.svg` — true-scale marking template",
     "",
-    "Licensed under MIT, like open3dbuilds itself. Remix it freely.",
-    "",
   );
+  if (skippedArtifacts.length > 0) {
+    lines.push("## Notes", "");
+    for (const note of skippedArtifacts) lines.push(`- Skipped: ${note}`);
+    lines.push("");
+  }
+  lines.push("Licensed under MIT, like open3dbuilds itself. Remix it freely.", "");
 
   return lines.join("\n");
 }
@@ -237,18 +242,27 @@ export function buildOfflineKitZip(
     );
   }
 
-  // --- slicer plate, CAD B-Rep, marking template ---
+  // --- slicer plate, CAD STEP, marking template (skip optional artifacts on failure rather than aborting the whole kit) ---
+  const skippedArtifacts: string[] = [];
   files["files/plate-01.3mf"] = buildMultiSlicer3mf(opts.projectTitle, parts, printInstances, {
     bedSizeMm: opts.bedSizeMm,
     printerName: opts.printerName,
   });
-  files["files/assembly.step"] = buildStepAp242(opts.projectTitle, parts, stepInstances);
-  files["files/template-1to1.svg"] = strToU8(
-    buildOneToOneTemplateSvg(parts, printInstances, {
-      projectTitle: opts.projectTitle,
-      printerName: opts.printerName,
-    }),
-  );
+  try {
+    files["files/assembly.step"] = buildStepAp242(opts.projectTitle, parts, stepInstances);
+  } catch (err) {
+    skippedArtifacts.push(`files/assembly.step (${err instanceof Error ? err.message : "export failed"})`);
+  }
+  try {
+    files["files/template-1to1.svg"] = strToU8(
+      buildOneToOneTemplateSvg(parts, printInstances, {
+        projectTitle: opts.projectTitle,
+        printerName: opts.printerName,
+      }),
+    );
+  } catch (err) {
+    skippedArtifacts.push(`files/template-1to1.svg (${err instanceof Error ? err.message : "export failed"})`);
+  }
 
   // --- offline viewer, with every body baked into world space ---
   const viewerParts: KitViewerPart[] = [];
@@ -298,7 +312,7 @@ export function buildOfflineKitZip(
 
   const printedBbox = Number.isFinite(shown[0]) ? shown : opts.overallBbox;
   files["files/make.md"] = strToU8(
-    buildMakeMarkdown(parts, printInstances, opts, printedBbox, printedMassGrams),
+    buildMakeMarkdown(parts, printInstances, opts, printedBbox, printedMassGrams, skippedArtifacts),
   );
 
   files["index.html"] = strToU8(

@@ -17,14 +17,32 @@ export function StressTestPanel() {
   const setStressExaggeration = useWorkbenchStore((s) => s.setStressExaggeration);
   const stressAnimate = useWorkbenchStore((s) => s.stressAnimate);
   const setStressAnimate = useWorkbenchStore((s) => s.setStressAnimate);
-  const def = assemblyId !== "custom" ? SHOWCASE_ASSEMBLIES[assemblyId] : SHOWCASE_ASSEMBLIES["phone-stand"];
-  const st = def.stressTest;
+  const def = assemblyId !== "custom" ? SHOWCASE_ASSEMBLIES[assemblyId] : null;
+  const st = def?.stressTest ?? null;
 
   // The one estimate the 3D hotspot callout also reads, so the panel and the model can
   // never show two different safety factors for the same part.
   const fea = useNominalFea();
 
-  if (mode !== "stress_test" || !fea) return null;
+  if (mode !== "stress_test") return null;
+
+  if (!st || !fea) {
+    return (
+      <aside
+        data-testid="stress-test-panel"
+        className="o3d-drawer pointer-events-auto absolute right-3 top-14 z-20 w-[304px] overflow-hidden p-4"
+      >
+        <div className="flex items-center gap-2">
+          <Activity className="h-4 w-4 text-[#00000077]" />
+          <h3 className="text-[13.5px] font-semibold text-[#000000e6]">FDM Stress Test</h3>
+        </div>
+        <p className="mt-2 text-[12px] leading-relaxed text-[#00000088]">
+          No structural load case is defined for custom or imported models yet. Stress Test requires a
+          fixed clamp surface, load point, and load direction — so no PASS/FAIL rating is shown here.
+        </p>
+      </aside>
+    );
+  }
 
   const activeLoadN = fea.loadNewtons;
   const peakStressMpa = fea.peakStressMpa;
@@ -68,7 +86,7 @@ export function StressTestPanel() {
           <div className="mt-0.5 text-[18px] font-bold text-[#000000e6] font-mono-num">
             {formatSafetyFactor(safetyFactor)}×
           </div>
-          <div className="text-[10px] text-[#00000066]">Target ≥ {st.targetSafetyFactor}.0×</div>
+          <div className="text-[10px] text-[#00000066]">Target ≥ {st.targetSafetyFactor.toFixed(1)}×</div>
         </div>
         <div className="rounded-xl border border-black/8 bg-[#faf9f5] p-2.5">
           <div className="text-[10.5px] text-[#00000077]">Peak Deflection</div>

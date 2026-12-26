@@ -59,6 +59,8 @@ export function PartsTreeDrawer() {
   const partMap = new Map(parts.map((p) => [p.partId, p]));
   const printer = getPrinter(printerId);
   const hasReferenceParts = parts.some((p) => p.process === "reference");
+  const printedInstanceCount = instances.filter((i) => (partMap.get(i.partId)?.process ?? "print") === "print").length;
+  const extraInstanceCount = instances.length - printedInstanceCount;
 
   /**
    * Every declarative check for the assembly, plus one live printer-bed rule per printed
@@ -127,8 +129,14 @@ export function PartsTreeDrawer() {
             className={`rounded px-2 py-0.5 font-medium ${
               sectionTab === "tree" ? "bg-white text-[#000000e6] shadow-xs" : "text-[#00000088]"
             }`}
+            title={
+              extraInstanceCount > 0
+                ? `${printedInstanceCount} printed + ${extraInstanceCount} hardware/reference`
+                : `${printedInstanceCount} printed parts`
+            }
           >
-            Parts ({instances.length})
+            Parts ({printedInstanceCount}
+            {extraInstanceCount > 0 ? `+${extraInstanceCount}` : ""})
           </button>
           <button
             type="button"
@@ -404,48 +412,61 @@ export function PartsTreeDrawer() {
           </div>
         ) : (
           <div className="space-y-3 px-1.5 py-1">
-            {/* Limit Guard: background parameter boundary fuzzing status */}
-            {limitGuard.status !== "idle" && (
+            {/* Limit Guard: background parameter boundary fuzzing + live interference check */}
+            {overlapHits.length > 0 ? (
               <div
                 data-testid="limit-guard-chip"
-                className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px] ${
-                  limitGuard.status === "running"
-                    ? "bg-black/[0.04] text-[#00000099]"
-                    : limitRisks.length === 0
-                      ? "bg-[#e6f6ee] text-[#0b6b45]"
-                      : "bg-[#fff4e0] text-[#8a5a00]"
-                }`}
+                className="flex items-center justify-between gap-2 rounded-lg bg-[#fdeaea] px-2.5 py-1.5 text-[11.5px] text-[#b3261e]"
+                title="Current parameter combination causes colliding parts even if individual slider bounds build."
               >
                 <span className="flex items-center gap-1.5 font-semibold">
-                  {limitGuard.status === "running" ? (
-                    <>
-                      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#00000066]" />
-                      Verifying slider limits…
-                    </>
-                  ) : limitRisks.length === 0 ? (
-                    <>
-                      <ShieldCheck className="h-3.5 w-3.5" />
-                      Limits Verified {limitGuard.passedCount}/{limitGuard.testedCount}
-                    </>
-                  ) : (
-                    <>
-                      <AlertTriangle className="h-3.5 w-3.5" />
-                      {limitRisks.length} Limit Risk{limitRisks.length === 1 ? "" : "s"}
-                    </>
-                  )}
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                  {overlapHits.length} Part Overlap{overlapHits.length === 1 ? "" : "s"} Detected
                 </span>
-                {limitGuard.status === "done" && limitRisks.length > 0 && (
-                  <button
-                    type="button"
-                    data-testid="clamp-safe-bounds-btn"
-                    onClick={clampSafeBounds}
-                    className="shrink-0 rounded-md bg-[#0b0b0b] px-2 py-0.5 text-[11px] font-medium text-white hover:bg-[#2a2a2a]"
-                    title={limitRisks.map((r) => `${r.label}: ${r.error ?? "bound failed"}`).join(" · ")}
-                  >
-                    Clamp Safe Bounds
-                  </button>
-                )}
               </div>
+            ) : (
+              limitGuard.status !== "idle" && (
+                <div
+                  data-testid="limit-guard-chip"
+                  className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px] ${
+                    limitGuard.status === "running"
+                      ? "bg-black/[0.04] text-[#00000099]"
+                      : limitRisks.length === 0
+                        ? "bg-[#e6f6ee] text-[#0b6b45]"
+                        : "bg-[#fff4e0] text-[#8a5a00]"
+                  }`}
+                >
+                  <span className="flex items-center gap-1.5 font-semibold">
+                    {limitGuard.status === "running" ? (
+                      <>
+                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#00000066]" />
+                        Verifying slider limits…
+                      </>
+                    ) : limitRisks.length === 0 ? (
+                      <>
+                        <ShieldCheck className="h-3.5 w-3.5" />
+                        Limits Verified {limitGuard.passedCount}/{limitGuard.testedCount}
+                      </>
+                    ) : (
+                      <>
+                        <AlertTriangle className="h-3.5 w-3.5" />
+                        {limitRisks.length} Limit Risk{limitRisks.length === 1 ? "" : "s"}
+                      </>
+                    )}
+                  </span>
+                  {limitGuard.status === "done" && limitRisks.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="clamp-safe-bounds-btn"
+                      onClick={clampSafeBounds}
+                      className="shrink-0 rounded-md bg-[#0b0b0b] px-2 py-0.5 text-[11px] font-medium text-white hover:bg-[#2a2a2a]"
+                      title={limitRisks.map((r) => `${r.label}: ${r.error ?? "bound failed"}`).join(" · ")}
+                    >
+                      Clamp Safe Bounds
+                    </button>
+                  )}
+                </div>
+              )
             )}
 
             {paramDefs.map((def) => {
@@ -489,7 +510,7 @@ export function PartsTreeDrawer() {
       {/* Bottom Engineering Telemetry Footer */}
       <div className="border-t border-black/8 bg-[#fafafa] px-3 py-2 text-[11.5px]">
         <div className="flex items-center justify-between text-[#000000aa]">
-          <span>Total weight</span>
+          <span>Printed weight</span>
           <span className="font-mono-num font-semibold text-[#000000e6]">{fmtMass(totalMassGrams)}</span>
         </div>
         <div className="mt-1 flex items-center justify-between text-[#000000aa]">

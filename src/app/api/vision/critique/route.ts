@@ -1,12 +1,14 @@
 // Spec 07 §3.4: Vision Critique API Route
 // Inspects 1280×960 4-view contact sheet + optional hatched section cut -> VisionCritique JSON
 
-import { generateStructuredObject } from "@/lib/ai/structured-output";
+import { generateStructuredObject, shouldPreferTextJson } from "@/lib/ai/structured-output";
 import { extractByokFromRequest, resolveModelForRole } from "@/lib/ai/model-router";
+import { toAiImagePart, type AiImagePart } from "@/lib/ai/image-part";
+import { sanitizeAiError } from "@/lib/ai/error-sanitize";
 import { VISION_CRITIC_PROMPT } from "@/lib/ai/prompts";
 import { VisionCritiqueSchema } from "@/lib/ai/schemas";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 export async function POST(req: Request) {
   try {
@@ -42,7 +44,7 @@ export async function POST(req: Request) {
       });
     }
 
-    const content: Array<{ type: "text"; text: string } | { type: "image"; image: string }> = [
+    const content: Array<{ type: "text"; text: string } | AiImagePart> = [
       {
         type: "text",
         text: [
@@ -56,10 +58,10 @@ export async function POST(req: Request) {
           .filter(Boolean)
           .join("\n"),
       },
-      ...(body.referenceImages ?? []).slice(0, 2).map((img) => ({ type: "image" as const, image: img })),
-      { type: "image", image: body.contactSheetPng },
-      ...(body.sectionCutPng ? [{ type: "image" as const, image: body.sectionCutPng }] : []),
-      ...(body.explodedPng ? [{ type: "image" as const, image: body.explodedPng }] : []),
+      ...(body.referenceImages ?? []).slice(0, 2).map((img) => toAiImagePart(img)),
+      toAiImagePart(body.contactSheetPng),
+      ...(body.sectionCutPng ? [toAiImagePart(body.sectionCutPng)] : []),
+      ...(body.explodedPng ? [toAiImagePart(body.explodedPng)] : []),
     ];
 
     const { object } = await generateStructuredObject({
@@ -68,6 +70,7 @@ export async function POST(req: Request) {
       system: VISION_CRITIC_PROMPT,
       messages: [{ role: "user", content }],
       temperature: 0.1,
+      preferTextJson: shouldPreferTextJson(cfg.baseUrl, resolved.modelId),
     });
 
     return Response.json({
@@ -75,7 +78,7 @@ export async function POST(req: Request) {
       modelUsed: `${resolved.provider}:${resolved.modelId}`,
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Vision critique failed";
+    const message = sanitizeAiError(err, "Vision critique failed");
     return Response.json({ error: message }, { status: message === "NO_BYOK_KEY" ? 401 : 500 });
   }
 }

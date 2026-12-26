@@ -18,6 +18,7 @@ import { buildBinaryStl, buildShopStlZip } from "@/lib/kernel/exporters/export-s
 import { buildMultiSlicer3mf } from "@/lib/kernel/exporters/export-3mf";
 import { buildStepAp242, downloadBinaryFile } from "@/lib/kernel/exporters/export-step";
 import { SHOWCASE_ASSEMBLIES } from "@/lib/kernel/showcase-assemblies";
+import { buildCustomBuildPlan } from "@/lib/kernel/custom-metadata";
 import { getPrinter, groupedPrinters } from "@/lib/printers/catalog";
 
 function slugifyProject(name: string): string {
@@ -86,9 +87,11 @@ export function ExportMenu({
     try {
       if (fmt === "kit") {
         const { buildOfflineKitZip } = await import("@/lib/kernel/exporters/export-kit");
+        const customPlan =
+          assemblyId === "custom" ? buildCustomBuildPlan(projectTitle, parts, exportInstances) : null;
         const buildSteps =
-          assemblyId !== "custom" ? SHOWCASE_ASSEMBLIES[assemblyId].buildSteps : undefined;
-        const bom = assemblyId !== "custom" ? SHOWCASE_ASSEMBLIES[assemblyId].bom : undefined;
+          assemblyId !== "custom" ? SHOWCASE_ASSEMBLIES[assemblyId].buildSteps : customPlan?.buildSteps;
+        const bom = assemblyId !== "custom" ? SHOWCASE_ASSEMBLIES[assemblyId].bom : customPlan?.bom;
         const bytes = buildOfflineKitZip(parts, exportInstances, {
           projectTitle,
           printerName: selectedPrinter,
@@ -145,14 +148,17 @@ export function ExportMenu({
         downloadBinaryFile(bytes, `${slug}.stl`, "model/stl");
         showToast(`Exported ${slug}.stl (${(bytes.byteLength / 1024).toFixed(0)} KB)`);
       } else if (fmt === "shop_zip") {
-        const bom = assemblyId !== "custom" ? SHOWCASE_ASSEMBLIES[assemblyId].bom : undefined;
+        const bom =
+          assemblyId !== "custom"
+            ? SHOWCASE_ASSEMBLIES[assemblyId].bom
+            : buildCustomBuildPlan(projectTitle, parts, exportInstances).bom;
         const bytes = buildShopStlZip(slug, parts, exportInstances, bom);
         downloadBinaryFile(bytes, `${slug}-for-shop.zip`, "application/zip");
         showToast(`Exported ${slug}-for-shop.zip (deduplicated flattened STLs + notes)`);
       } else if (fmt === "step") {
         const bytes = buildStepAp242(projectTitle, parts, exportInstances);
         downloadBinaryFile(bytes, `${slug}.step`, "application/step");
-        showToast(`Exported ${slug}.step (ISO 10303-21 AP242 · ${(bytes.byteLength / 1024).toFixed(0)} KB)`);
+        showToast(`Exported ${slug}.step (AP242 faceted solid · ${(bytes.byteLength / 1024).toFixed(0)} KB)`);
       }
     } catch (err) {
       showToast(`Export failed: ${err instanceof Error ? err.message : "unknown error"}`);
@@ -228,9 +234,9 @@ export function ExportMenu({
             >
               <FileCode2 className="mt-0.5 h-4 w-4 shrink-0 text-[#00000099]" />
               <div>
-                <div className="text-[13px] font-medium text-[#000000e6]">STEP (AP242)</div>
+                <div className="text-[13px] font-medium text-[#000000e6]">STEP (AP242 faceted)</div>
                 <div className="text-[11px] text-[#00000080]">
-                  For SolidWorks, Fusion 360, FreeCAD
+                  Watertight tessellated solid for FreeCAD, Fusion, SolidWorks
                 </div>
               </div>
             </button>

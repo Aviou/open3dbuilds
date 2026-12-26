@@ -181,14 +181,11 @@ export function useNominalFea(): (NominalFeaResult & {
   const loadScale = useWorkbenchStore((s) => s.stressLoadScale);
 
   return useMemo(() => {
-    // An AI-authored or imported assembly declares no load case of its own, so it borrows
-    // the phone stand's. Nothing in it will match by bodyId, which is exactly why the
-    // result comes back flagged `approximate` and the panel says so.
-    const st =
-      assemblyId === "custom"
-        ? SHOWCASE_ASSEMBLIES["phone-stand"].stressTest
-        : SHOWCASE_ASSEMBLIES[assemblyId].stressTest;
+    // AI-authored and imported assemblies declare no load case or boundary constraints,
+    // so never fabricate a safety factor or borrow another assembly's PASS verdict.
+    if (assemblyId === "custom") return null;
 
+    const st = SHOWCASE_ASSEMBLIES[assemblyId].stressTest;
     const fea = estimateNominalFea(st, parts, instances, overallBbox, loadScale);
     return {
       ...fea,

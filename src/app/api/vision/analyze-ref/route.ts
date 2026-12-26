@@ -1,11 +1,13 @@
 // Reference Photo / Sketch -> Structured DesignBlueprint JSON (Vercel AI SDK v5)
 
-import { generateStructuredObject } from "@/lib/ai/structured-output";
+import { generateStructuredObject, shouldPreferTextJson } from "@/lib/ai/structured-output";
 import { extractByokFromRequest, resolveModelForRole } from "@/lib/ai/model-router";
+import { toAiImagePart, type AiImagePart } from "@/lib/ai/image-part";
+import { sanitizeAiError } from "@/lib/ai/error-sanitize";
 import { REF_ANALYZER_PROMPT } from "@/lib/ai/prompts";
 import { DesignBlueprintSchema } from "@/lib/ai/schemas";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 export async function POST(req: Request) {
   try {
@@ -29,12 +31,12 @@ export async function POST(req: Request) {
       return Response.json({ skipped: true, reason: "Configured model does not support vision." });
     }
 
-    const content: Array<{ type: "text"; text: string } | { type: "image"; image: string }> = [
+    const content: Array<{ type: "text"; text: string } | AiImagePart> = [
       {
         type: "text",
         text: `User prompt: ${body.userPrompt}\nExtract a structured millimeter DesignBlueprint JSON from the attached reference image(s).`,
       },
-      ...body.referenceImages.slice(0, 4).map((img) => ({ type: "image" as const, image: img })),
+      ...body.referenceImages.slice(0, 4).map((img) => toAiImagePart(img)),
     ];
 
     const { object } = await generateStructuredObject({
@@ -43,6 +45,7 @@ export async function POST(req: Request) {
       system: REF_ANALYZER_PROMPT,
       messages: [{ role: "user", content }],
       temperature: 0.1,
+      preferTextJson: shouldPreferTextJson(cfg.baseUrl, resolved.modelId),
     });
 
     return Response.json({
@@ -50,7 +53,7 @@ export async function POST(req: Request) {
       modelUsed: `${resolved.provider}:${resolved.modelId}`,
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Reference image analysis failed";
+    const message = sanitizeAiError(err, "Reference image analysis failed");
     return Response.json({ error: message }, { status: message === "NO_BYOK_KEY" ? 401 : 500 });
   }
 }

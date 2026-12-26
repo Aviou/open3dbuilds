@@ -9,6 +9,7 @@
 // Lazy-loaded from the Export menu; nothing here reaches an initial bundle.
 
 import type { PackedPartMesh, PartInstance } from "@/workers/protocol";
+import { matrixDet3 } from "./export-stl";
 
 /** Paper margin around the drawing, in mm. */
 const MARGIN_MM = 12;
@@ -16,8 +17,9 @@ const MARGIN_MM = 12;
 export const CALIBRATION_SQUARE_MM = 50;
 
 type Vec2 = [number, number];
+type Vec3 = [number, number, number];
 
-function applyMatrix(m: Float32Array, x: number, y: number, z: number): [number, number, number] {
+function applyMatrix(m: Float32Array, x: number, y: number, z: number): Vec3 {
   // Column-major 4x4, matching `makeMatrix16`.
   return [
     m[0] * x + m[4] * y + m[8] * z + m[12],
@@ -26,19 +28,40 @@ function applyMatrix(m: Float32Array, x: number, y: number, z: number): [number,
   ];
 }
 
+/** Monotone-chain 2D convex hull fallback for degenerate / vertical-only meshes. */
+function convexHull2D(pts: Vec2[]): Vec2[] {
+  if (pts.length < 3) return pts;
+  const sorted = pts.slice().sort((a, b) => (a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1]));
+  const cross = (o: Vec2, a: Vec2, b: Vec2) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lower: Vec2[] = [];
+  for (const p of sorted) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
+    lower.push(p);
+  }
+  const upper: Vec2[] = [];
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const p = sorted[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop();
+    upper.push(p);
+  }
+  lower.pop();
+  upper.pop();
+  return lower.concat(upper);
+}
+
 /**
  * Outline of one body projected onto the XY plane.
  *
- * Boundary edges of the projected triangle set are the silhouette: an edge shared by two
- * triangles is interior, an edge used once is on the outline. Triangles that project to
- * almost nothing (a wall seen edge-on) are dropped so a vertical face does not contribute a
- * spurious hairline.
+ * Keeps only upward-facing triangles (`nz > 0` in world space, respecting mirrored instance
+ * winding) and extracts the 3D boundary edges of that upward-facing hemisphere. Unlike a
+ * naive 2D edge-count across all triangles, symmetric extrusions (gears, cylinders, rings)
+ * no longer cancel their top and bottom caps out to zero segments.
  */
 function projectOutline(
   part: PackedPartMesh,
   matrix16: Float32Array,
 ): { segments: Array<[Vec2, Vec2]>; bounds: [number, number, number, number] } {
-  const pts: Vec2[] = [];
+  const pts3: Vec3[] = [];
   const vertCount = part.positions.length / 3;
   let minX = Infinity;
   let minY = Infinity;
@@ -46,51 +69,67 @@ function projectOutline(
   let maxY = -Infinity;
 
   for (let i = 0; i < vertCount; i++) {
-    const [x, y] = applyMatrix(
+    const p = applyMatrix(
       matrix16,
       part.positions[i * 3],
       part.positions[i * 3 + 1],
       part.positions[i * 3 + 2],
     );
-    pts.push([x, y]);
-    if (x < minX) minX = x;
-    if (y < minY) minY = y;
-    if (x > maxX) maxX = x;
-    if (y > maxY) maxY = y;
+    pts3.push(p);
+    if (p[0] < minX) minX = p[0];
+    if (p[1] < minY) minY = p[1];
+    if (p[0] > maxX) maxX = p[0];
+    if (p[1] > maxY) maxY = p[1];
   }
 
-  // Quantise to 0.05 mm so coincident vertices from different triangles share a key.
-  const key = (a: number, b: number) => `${Math.round(a * 20)},${Math.round(b * 20)}`;
-  const edgeUse = new Map<string, { a: Vec2; b: Vec2; count: number }>();
+  const flip = matrixDet3(matrix16) < 0;
+  // Quantise 3D vertices to 0.02 mm so split-normal triangles along a cap share edges cleanly.
+  const key3 = (p: Vec3) => `${Math.round(p[0] * 50)},${Math.round(p[1] * 50)},${Math.round(p[2] * 50)}`;
+  const key2 = (p: Vec2) => `${Math.round(p[0] * 25)},${Math.round(p[1] * 25)}`;
+  const edgeUse3D = new Map<string, { a: Vec2; b: Vec2; count: number }>();
 
   for (let t = 0; t < part.indices.length; t += 3) {
-    const i0 = part.indices[t];
-    const i1 = part.indices[t + 1];
-    const i2 = part.indices[t + 2];
-    const p0 = pts[i0];
-    const p1 = pts[i1];
-    const p2 = pts[i2];
-    const area2 = Math.abs((p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0]));
-    if (area2 < 0.02) continue; // seen edge-on
+    const p0 = pts3[part.indices[t]];
+    const p1 = pts3[part.indices[t + (flip ? 2 : 1)]];
+    const p2 = pts3[part.indices[t + (flip ? 1 : 2)]];
+    // Signed XY area * 2 equals the Z component of the outward face normal `(p1 - p0) × (p2 - p0)`.
+    const nz = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0]);
+    if (nz <= 1e-4) continue; // skip downward-facing and vertical triangles
 
     for (const [a, b] of [
       [p0, p1],
       [p1, p2],
       [p2, p0],
-    ] as Array<[Vec2, Vec2]>) {
-      const ka = key(a[0], a[1]);
-      const kb = key(b[0], b[1]);
+    ] as Array<[Vec3, Vec3]>) {
+      const ka = key3(a);
+      const kb = key3(b);
       if (ka === kb) continue;
       const id = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
-      const entry = edgeUse.get(id);
+      const entry = edgeUse3D.get(id);
       if (entry) entry.count++;
-      else edgeUse.set(id, { a, b, count: 1 });
+      else edgeUse3D.set(id, { a: [a[0], a[1]], b: [b[0], b[1]], count: 1 });
     }
   }
 
+  const seen2D = new Set<string>();
   const segments: Array<[Vec2, Vec2]> = [];
-  for (const edge of edgeUse.values()) {
-    if (edge.count === 1) segments.push([edge.a, edge.b]);
+  for (const edge of edgeUse3D.values()) {
+    if (edge.count !== 1) continue;
+    const k0 = key2(edge.a);
+    const k1 = key2(edge.b);
+    if (k0 === k1) continue;
+    const id2 = k0 < k1 ? `${k0}|${k1}` : `${k1}|${k0}`;
+    if (seen2D.has(id2)) continue;
+    seen2D.add(id2);
+    segments.push([edge.a, edge.b]);
+  }
+
+  // Fallback: if a thin/open mesh had no upward-facing boundary edges, emit its 2D convex hull.
+  if (segments.length === 0 && pts3.length >= 3) {
+    const hull = convexHull2D(pts3.map((p) => [p[0], p[1]]));
+    for (let i = 0; i < hull.length; i++) {
+      segments.push([hull[i], hull[(i + 1) % hull.length]]);
+    }
   }
 
   return { segments, bounds: [minX, minY, maxX, maxY] };

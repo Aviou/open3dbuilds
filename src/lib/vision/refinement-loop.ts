@@ -6,11 +6,43 @@
 import type { PinNote } from "@/stores/useWorkbenchStore";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import { buildByokHeaders } from "@/lib/ai/byok";
+import { sanitizeAiError } from "@/lib/ai/error-sanitize";
 import { pinsForApi, serializeOpenPins } from "@/lib/ai/pin-context";
 import { getCadKernelSupervisor } from "@/lib/kernel/supervisor";
 import { render4ViewContactSheetPng, renderHatchedSectionCutPng } from "./cpu-rasterizer";
 import type { DesignBlueprint, VisionCritique } from "@/lib/ai/schemas";
 import type { CustomAssemblySpec } from "@/workers/protocol";
+
+class AiRequestError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "AiRequestError";
+    this.status = status;
+  }
+}
+
+const NEW_OBJECT_NOUN_RE =
+  /\b(create|design|build a|make a|new |lamp|bracket|holder|enclosure|box|vase|organizer|dock|cup|case|plate|stand|mount|clip|hook|tray|cover|lid|housing|adapter|gear|clamp|shelf|rack|container|caddy|figurine|knob|handle|spacer|flange|bezel|frame|cradle|support|pen cup|phone stand|tripod|raspberry|controller)\b/i;
+
+const EDIT_EXISTING_RE =
+  /\b(make it|make the|taller|shorter|wider|narrower|thicker|thinner|bigger|smaller|scale|resize|recolor|change (the )?color|change its|add \d+ |add a hole|add holes|remove the|move the|shift the|adjust|tweak|modify|update the|raise|lower|increase|decrease|visual inspection|visual check)\b|加高|改高|改色|换色|变宽|加宽|加厚|缩小|放大|微调|修改|把.*改|现有|当前/i;
+
+function isTimeoutError(err: unknown): boolean {
+  if (err instanceof AiRequestError && (err.status === 408 || err.status === 504 || err.status === 524)) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /504|524|408|timed?\s*out|gateway timeout|deadline exceeded|abort/i.test(msg);
+}
+
+function isAuthOrConfigError(err: unknown): boolean {
+  if (err instanceof AiRequestError && (err.status === 401 || err.status === 403)) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /NO_BYOK_KEY|unauthorized|invalid.*api.?key|incorrect.*api.?key|authentication|forbidden|401|403/i.test(msg);
+}
 
 /**
  * Runs the full multi-stage BYOK AI design & 3-round vision critique refinement loop.
@@ -18,13 +50,6 @@ import type { CustomAssemblySpec } from "@/workers/protocol";
  * Reaching this function already means a live `POST /api/providers/test` passed for the
  * configured endpoint: the mandatory key gate in `@/lib/ai/pending-action` holds every
  * prompt, chat message and pin until it does. There is deliberately no silent fallback.
- *
- * `freshBuild` marks a brand-new prompt submitted from the Home Screen: the thread holds
- * only the user's own message, so nothing here may replace it with a canned welcome.
- *
- * `pinNotes` carries open 3D Pin Notes. Their exact millimetre coordinates and face normals
- * are appended to the authoring prompt and sent as structured JSON, and every pin is marked
- * resolved — with the model's own reply attached — once the geometry has actually changed.
  */
 export async function runMultimodalRefinementLoop(
   userPrompt: string,
@@ -40,6 +65,25 @@ export async function runMultimodalRefinementLoop(
   const pinBlock = serializeOpenPins(openPins, st.projectTitle);
   const promptWithPins = pinBlock ? `${userPrompt}\n\n${pinBlock}` : userPrompt;
   const pinPayload = pinsForApi(openPins);
+
+  const hasCurrentModel =
+    st.parts.length > 0 || Boolean(st.customSpec) || Boolean(st.importedModel) || st.assemblyId !== "custom";
+  const hasPins = openPins.length > 0;
+  const looksLikeEdit = hasPins || (hasCurrentModel && EDIT_EXISTING_RE.test(userPrompt));
+  const looksLikeNewObject =
+    Boolean(opts?.freshBuild) ||
+    !hasCurrentModel ||
+    (!looksLikeEdit && NEW_OBJECT_NOUN_RE.test(userPrompt));
+
+  // Starting a genuinely new object task clears any previous model so a failure never leaves
+  // an unrelated assembly on screen or lets follow-up prompts edit the wrong object.
+  if (looksLikeNewObject && !opts?.freshBuild && hasCurrentModel) {
+    const shortTitle =
+      userPrompt.trim().replace(/\s+/g, " ").slice(0, 42) + (userPrompt.trim().length > 42 ? "…" : "");
+    st.clearActiveModelForNewBuild(shortTitle || "New Build");
+  } else {
+    st.setGenerationError(null, null);
+  }
 
   st.setChatBusy(true, "Planning geometry...");
   // Yield one task before the agent cursor appears. On a fresh prompt build the viewport
@@ -57,9 +101,15 @@ export async function runMultimodalRefinementLoop(
   try {
     // 1. Optional Reference Image Analysis -> DesignBlueprint JSON
     let blueprint: DesignBlueprint | undefined;
+    let refWarning: string | null = null;
     if (referenceImages.length > 0) {
       st.setChatBusy(true, "Deconstructing reference photo into DesignBlueprint...");
-      st.setAgentCursor({ active: true, following: true, label: "Measuring reference image...", positionMm: [0, 0, 70] });
+      st.setAgentCursor({
+        active: true,
+        following: true,
+        label: "Measuring reference image...",
+        positionMm: [0, 0, 70],
+      });
       const refRes = await fetch("/api/vision/analyze-ref", {
         method: "POST",
         headers,
@@ -71,18 +121,31 @@ export async function runMultimodalRefinementLoop(
         }),
       });
       if (refRes.ok) {
-        const refData = (await refRes.json()) as { blueprint?: DesignBlueprint };
+        const refData = (await refRes.json()) as {
+          blueprint?: DesignBlueprint;
+          skipped?: boolean;
+          reason?: string;
+        };
         blueprint = refData.blueprint;
+        if (refData.skipped) {
+          refWarning = refData.reason || "Reference image analysis was skipped because the selected model does not support vision.";
+        }
+      } else {
+        const errJson = (await refRes.json().catch(() => ({}))) as { error?: string };
+        const msg = sanitizeAiError(errJson.error || `HTTP ${refRes.status}`, `HTTP ${refRes.status}`);
+        throw new AiRequestError(`Reference image analysis failed: ${msg}`, refRes.status);
       }
     }
 
-    // 2. Fast Sketcher (<2.5s coarse silhouette) when requesting a brand-new object
-    const looksLikeNewObject =
-      /create|design|build a|make a|new |lamp|bracket|holder|enclosure|box|vase|organizer/i.test(userPrompt);
-
+    // 2. Fast Sketcher (<2.5s coarse silhouette) whenever requesting a brand-new object
     if (looksLikeNewObject) {
       st.setChatBusy(true, "Sketcher generating fast silhouette...");
-      st.setAgentCursor({ active: true, following: true, label: "Sketching coarse silhouette...", positionMm: [0, 0, 45] });
+      st.setAgentCursor({
+        active: true,
+        following: true,
+        label: "Sketching coarse silhouette...",
+        positionMm: [0, 0, 45],
+      });
       try {
         const sketchRes = await fetch("/api/sketch", {
           method: "POST",
@@ -96,7 +159,7 @@ export async function runMultimodalRefinementLoop(
         if (sketchRes.ok) {
           const sketchData = (await sketchRes.json()) as { sketch?: CustomAssemblySpec };
           if (sketchData.sketch) {
-            st.setCustomAssembly(sketchData.sketch);
+            useWorkbenchStore.getState().setCustomAssembly(sketchData.sketch);
           }
         }
       } catch {
@@ -118,14 +181,23 @@ export async function runMultimodalRefinementLoop(
       });
 
       const currentState = useWorkbenchStore.getState();
+      const prevCustomSpecJson = currentState.customSpec ? JSON.stringify(currentState.customSpec) : null;
+      const prevParams = { ...currentState.params };
+      const hadExistingVersion = currentState.versions.length > 0 && !looksLikeNewObject;
+
       const authorRes = await fetch("/api/cad-author", {
         method: "POST",
-        headers,
+        headers: {
+          ...headers,
+          "x-keepalive": "1",
+        },
         body: JSON.stringify({
           userPrompt: promptWithPins,
           assemblyId: currentState.assemblyId,
           currentParams: currentState.params,
           paramDefs: currentState.paramDefs,
+          currentCustomAssembly: currentState.customSpec ?? undefined,
+          importDigests: currentState.importDigests.length > 0 ? currentState.importDigests : undefined,
           pinNotes: pinPayload,
           blueprint,
           referenceImages,
@@ -138,10 +210,16 @@ export async function runMultimodalRefinementLoop(
 
       if (!authorRes.ok) {
         const errJson = (await authorRes.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errJson.error || `CAD Author returned HTTP ${authorRes.status}`);
+        const msg = sanitizeAiError(
+          errJson.error || `CAD Author returned HTTP ${authorRes.status}`,
+          `CAD Author returned HTTP ${authorRes.status}`,
+        );
+        throw new AiRequestError(msg, authorRes.status);
       }
 
       const authorData = (await authorRes.json()) as {
+        error?: string;
+        status?: number;
         summary: string;
         changeTitle: string;
         changeReason: string;
@@ -150,10 +228,49 @@ export async function runMultimodalRefinementLoop(
         modelUsed?: string;
       };
 
-      if (authorData.customAssembly) {
-        useWorkbenchStore.getState().setCustomAssembly(authorData.customAssembly);
-      } else if (authorData.paramUpdates && Object.keys(authorData.paramUpdates).length > 0) {
-        useWorkbenchStore.getState().patchParams(authorData.paramUpdates);
+      if (authorData.error) {
+        throw new AiRequestError(
+          sanitizeAiError(authorData.error, "CAD Author failed"),
+          authorData.status ?? 500,
+        );
+      }
+
+      const nextCustomJson = authorData.customAssembly ? JSON.stringify(authorData.customAssembly) : null;
+      const customChanged = Boolean(authorData.customAssembly && nextCustomJson !== prevCustomSpecJson);
+      const paramUpdates = authorData.paramUpdates ?? {};
+      const paramsChanged = Object.entries(paramUpdates).some(
+        ([k, v]) => typeof v === "number" && Number.isFinite(v) && Math.abs((prevParams[k] ?? NaN) - v) > 1e-6,
+      );
+      const hasAnyGeometryChange = customChanged || paramsChanged;
+
+      if (!hasAnyGeometryChange) {
+        // Nothing actually changed — do NOT bump the version number or fabricate an artifact card.
+        const noChangeNote =
+          currentState.parts.length > 0
+            ? "\n\n(No geometry changes were applied, so the active version remains unchanged.)"
+            : "";
+        useWorkbenchStore.getState().addChatMessage({
+          role: "assistant",
+          content: `${authorData.summary}${noChangeNote}`,
+        });
+        if (currentState.parts.length === 0) {
+          useWorkbenchStore
+            .getState()
+            .setGenerationError("The model responded without returning 3D geometry.", {
+              prompt: userPrompt,
+              attachments: referenceImages,
+              freshBuild: opts?.freshBuild,
+            });
+        }
+        break;
+      }
+
+      if (customChanged && authorData.customAssembly) {
+        useWorkbenchStore
+          .getState()
+          .setCustomAssembly(authorData.customAssembly, { preserveVersions: hadExistingVersion });
+      } else if (paramsChanged) {
+        useWorkbenchStore.getState().patchParams(paramUpdates);
       }
 
       // Deterministic Hybrid Kernel rebuild
@@ -197,32 +314,38 @@ export async function runMultimodalRefinementLoop(
         0,
       );
 
-      const critiqueRes = await fetch("/api/vision/critique", {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          userPrompt: promptWithPins,
-          blueprintJson: blueprint,
-          referenceImages,
-          contactSheetPng: sheet.dataUrl,
-          sectionCutPng: sectionCut.dataUrl,
-          geometryMetrics: {
-            overallBboxMm: [
-              Number((buildRes.overallBbox[3] - buildRes.overallBbox[0]).toFixed(1)),
-              Number((buildRes.overallBbox[4] - buildRes.overallBbox[1]).toFixed(1)),
-              Number((buildRes.overallBbox[5] - buildRes.overallBbox[2]).toFixed(1)),
-            ],
-            partCount: buildRes.instances.length,
-            overhangWarnings: [],
-            collisionWarnings: buildRes.diagnostics.map((d) => d.message),
-          },
-          iteration: round,
-          customModelId: byok.modelId,
-          customSupportsVision: byok.supportsVision,
-        }),
-      });
+      let critiqueRes: Response | null = null;
+      let critiqueFetchErr: string | null = null;
+      try {
+        critiqueRes = await fetch("/api/vision/critique", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            userPrompt: promptWithPins,
+            blueprintJson: blueprint,
+            referenceImages,
+            contactSheetPng: sheet.dataUrl,
+            sectionCutPng: sectionCut.dataUrl,
+            geometryMetrics: {
+              overallBboxMm: [
+                Number((buildRes.overallBbox[3] - buildRes.overallBbox[0]).toFixed(1)),
+                Number((buildRes.overallBbox[4] - buildRes.overallBbox[1]).toFixed(1)),
+                Number((buildRes.overallBbox[5] - buildRes.overallBbox[2]).toFixed(1)),
+              ],
+              partCount: buildRes.instances.length,
+              overhangWarnings: [],
+              collisionWarnings: buildRes.diagnostics.map((d) => d.message),
+            },
+            iteration: round,
+            customModelId: byok.modelId,
+            customSupportsVision: byok.supportsVision,
+          }),
+        });
+      } catch (e) {
+        critiqueFetchErr = sanitizeAiError(e, "Network error");
+      }
 
-      if (critiqueRes.ok) {
+      if (critiqueRes && critiqueRes.ok) {
         const cData = (await critiqueRes.json()) as { skipped?: boolean; critique?: VisionCritique };
         if (cData.critique) {
           lastCritique = cData.critique;
@@ -233,12 +356,13 @@ export async function runMultimodalRefinementLoop(
           useWorkbenchStore.getState().addChatMessage({
             role: "assistant",
             content:
-              cData.critique.verdict === "PASS" || round === maxRounds
+              (cData.critique.verdict === "PASS" || round === maxRounds
                 ? `${authorData.summary} (Verified via 2×SSAA 4-view + section cut, round ${round}/${maxRounds}.)`
                 : `Round ${round} visual audit spotted ${severeCount} major issue(s): ${cData.critique.defects
                     .slice(0, 2)
                     .map((d) => d.description)
-                    .join("; ")}. Refining geometry now...`,
+                    .join("; ")}. Refining geometry now...`) +
+              (refWarning ? `\n\n⚠︎ ${refWarning}` : ""),
             visionCritique: {
               iteration: round,
               verdict: cData.critique.verdict,
@@ -263,12 +387,36 @@ export async function runMultimodalRefinementLoop(
           }
           continue;
         }
+
+        // Vision intentionally skipped (text-only model)
+        useWorkbenchStore.getState().addChatMessage({
+          role: "assistant",
+          content: authorData.summary + (refWarning ? `\n\n⚠︎ ${refWarning}` : ""),
+          artifactCard: {
+            title: useWorkbenchStore.getState().projectTitle,
+            version: `v${useWorkbenchStore.getState().activeVersion}`,
+            partCount: buildRes.instances.length,
+            massGrams: buildRes.totalMassGrams,
+          },
+        });
+        break;
       }
 
-      // Vision skipped (text-only custom model)
+      // Vision critique actually failed (HTTP 500/504/network error): never hide this!
+      let critiqueErrMsg = critiqueFetchErr;
+      if (!critiqueErrMsg && critiqueRes) {
+        const errBody = (await critiqueRes.json().catch(() => ({}))) as { error?: string };
+        critiqueErrMsg = sanitizeAiError(
+          errBody.error || `HTTP ${critiqueRes.status}`,
+          `HTTP ${critiqueRes.status}`,
+        );
+      }
       useWorkbenchStore.getState().addChatMessage({
         role: "assistant",
-        content: authorData.summary,
+        content:
+          `${authorData.summary}` +
+          (refWarning ? `\n\n⚠︎ ${refWarning}` : "") +
+          `\n\n⚠︎ Visual self-check failed (${critiqueErrMsg || "unknown error"}) — this build was not visually verified.`,
         artifactCard: {
           title: useWorkbenchStore.getState().projectTitle,
           version: `v${useWorkbenchStore.getState().activeVersion}`,
@@ -279,11 +427,32 @@ export async function runMultimodalRefinementLoop(
       break;
     }
   } catch (err) {
+    const cleanMsg = sanitizeAiError(err, "Unknown error");
+    const timedOut = isTimeoutError(err);
+    const authErr = isAuthOrConfigError(err);
+
+    const content = timedOut
+      ? `Model timed out (${cleanMsg}). Your API key is working, but this model took too long to finish. Try retrying, simplifying the prompt, or switching to a faster model.`
+      : authErr
+        ? `Authentication error: ${cleanMsg}. Re-test your API key, base URL, and model ID below.`
+        : `Request failed: ${cleanMsg}. You can retry below or adjust your prompt.`;
+
+    const retryPayload = {
+      prompt: userPrompt,
+      attachments: referenceImages,
+      freshBuild: opts?.freshBuild,
+    };
+
     useWorkbenchStore.getState().addChatMessage({
       role: "assistant",
-      connectKeyCta: true,
-      content: `Request could not complete: ${err instanceof Error ? err.message : "Unknown error"}. Re-test your API key, base URL and model id below.`,
+      connectKeyCta: authErr,
+      retryAction: authErr ? undefined : retryPayload,
+      content,
     });
+
+    if (useWorkbenchStore.getState().parts.length === 0) {
+      useWorkbenchStore.getState().setGenerationError(content, retryPayload);
+    }
   } finally {
     useWorkbenchStore.getState().setChatBusy(false, null);
     useWorkbenchStore.getState().setAgentCursor({ active: false, following: false, label: "" });

@@ -1,7 +1,7 @@
 // Spec 03 §3.2: Versioned VFS Snapshot Store + 4-Layer Semantic Parameter & Geometry Diff Engine
 // Tracks v1..vN snapshots and computes exact "only reprint changed parts" deltas.
 
-import type { PackedPartMesh, PartInstance, ParamDef } from "@/workers/protocol";
+import type { CustomAssemblySpec, PackedPartMesh, PartInstance, ParamDef } from "@/workers/protocol";
 
 export interface VersionPartSnapshot {
   partId: string;
@@ -22,6 +22,7 @@ export interface ProjectVersionSnapshot {
   reason: string;
   createdAt: string;
   assemblyId: string;
+  customSpec?: CustomAssemblySpec | null;
   params: Record<string, number>;
   suppressedFeatures: Record<string, boolean>;
   totalMassGrams: number;
@@ -59,6 +60,7 @@ export function createSnapshotFromBuild(
   parts: PackedPartMesh[],
   instances: PartInstance[],
   totalMassGrams: number,
+  customSpec?: CustomAssemblySpec | null,
 ): ProjectVersionSnapshot {
   const partSnapshots: VersionPartSnapshot[] = parts.map((p) => {
     const matching = instances.filter((i) => i.partId === p.partId);
@@ -84,6 +86,7 @@ export function createSnapshotFromBuild(
     reason,
     createdAt: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
     assemblyId,
+    customSpec: customSpec ? JSON.parse(JSON.stringify(customSpec)) as CustomAssemblySpec : null,
     params: { ...params },
     suppressedFeatures: { ...suppressedFeatures },
     totalMassGrams,

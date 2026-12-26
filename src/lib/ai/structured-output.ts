@@ -7,7 +7,7 @@
 import { generateObject, generateText, zodSchema, type LanguageModel } from "ai";
 import type { z } from "zod";
 
-type UserPart = { type: "text"; text: string } | { type: "image"; image: string };
+type UserPart = { type: "text"; text: string } | { type: "image"; image: string; mediaType?: string };
 type SimpleMessage = { role: "user" | "assistant" | "system"; content: string | UserPart[] };
 
 export interface StructuredObjectArgs<T extends z.ZodTypeAny> {
@@ -17,6 +17,14 @@ export interface StructuredObjectArgs<T extends z.ZodTypeAny> {
   prompt?: string;
   messages?: SimpleMessage[];
   temperature?: number;
+  /** Skip native json_schema `generateObject` for providers known to reject it (e.g. DeepSeek). */
+  preferTextJson?: boolean;
+}
+
+/** True for endpoints/models that reject OpenAI strict `json_schema` response_format. */
+export function shouldPreferTextJson(baseUrl?: string, modelId?: string): boolean {
+  const hay = `${baseUrl ?? ""} ${modelId ?? ""}`.toLowerCase();
+  return /deepseek|ollama|lmstudio|vllm|siliconflow|moonshot|kimi|zhipu|bigmodel/.test(hay);
 }
 
 function extractJsonObject(raw: string): unknown {
@@ -35,9 +43,50 @@ function extractJsonObject(raw: string): unknown {
   }
 }
 
+async function runTextJsonFallback<T extends z.ZodTypeAny>(
+  args: StructuredObjectArgs<T>,
+): Promise<{ object: z.infer<T> }> {
+  let jsonSchemaText = "";
+  try {
+    const wrapped = zodSchema(args.schema);
+    jsonSchemaText = JSON.stringify(wrapped.jsonSchema);
+  } catch {
+    jsonSchemaText = "";
+  }
+
+  const jsonSuffix =
+    "\n\nCRITICAL OUTPUT FORMAT: Respond with ONLY a single raw valid JSON object (no markdown fences, no prose before or after)" +
+    (jsonSchemaText ? ` strictly conforming to this JSON Schema:\n${jsonSchemaText}` : ".");
+
+  const fallbackSystem = `${args.system ?? ""}${jsonSuffix}`.trim();
+
+  const textRes = args.messages
+    ? await generateText({
+        model: args.model,
+        system: fallbackSystem,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        messages: args.messages as any,
+        temperature: args.temperature,
+      })
+    : await generateText({
+        model: args.model,
+        system: fallbackSystem,
+        prompt: args.prompt ?? "",
+        temperature: args.temperature,
+      });
+
+  const parsed = extractJsonObject(textRes.text);
+  const validated = args.schema.parse(parsed);
+  return { object: validated as z.infer<T> };
+}
+
 export async function generateStructuredObject<T extends z.ZodTypeAny>(
   args: StructuredObjectArgs<T>,
 ): Promise<{ object: z.infer<T> }> {
+  if (args.preferTextJson) {
+    return runTextJsonFallback(args);
+  }
+
   try {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const opts: any = args.messages
@@ -46,38 +95,6 @@ export async function generateStructuredObject<T extends z.ZodTypeAny>(
     const res = await generateObject(opts);
     return { object: res.object as z.infer<T> };
   } catch {
-    // Fallback for providers that reject strict `response_format: { type: "json_schema" }`
-    let jsonSchemaText = "";
-    try {
-      const wrapped = zodSchema(args.schema);
-      jsonSchemaText = JSON.stringify(wrapped.jsonSchema);
-    } catch {
-      jsonSchemaText = "";
-    }
-
-    const jsonSuffix =
-      "\n\nCRITICAL OUTPUT FORMAT: Respond with ONLY a single raw valid JSON object (no markdown fences, no prose before or after)" +
-      (jsonSchemaText ? ` strictly conforming to this JSON Schema:\n${jsonSchemaText}` : ".");
-
-    const fallbackSystem = `${args.system ?? ""}${jsonSuffix}`.trim();
-
-    const textRes = args.messages
-      ? await generateText({
-          model: args.model,
-          system: fallbackSystem,
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          messages: args.messages as any,
-          temperature: args.temperature,
-        })
-      : await generateText({
-          model: args.model,
-          system: fallbackSystem,
-          prompt: args.prompt ?? "",
-          temperature: args.temperature,
-        });
-
-    const parsed = extractJsonObject(textRes.text);
-    const validated = args.schema.parse(parsed);
-    return { object: validated as z.infer<T> };
+    return runTextJsonFallback(args);
   }
 }

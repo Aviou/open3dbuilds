@@ -113,18 +113,86 @@ function findDominantFaces(
     });
 }
 
+/** Solves a 3×3 linear system A·x = b via Gaussian elimination with partial pivoting. */
+function solve3x3(A: number[][], b: number[]): [number, number, number] | null {
+  const m = [
+    [A[0][0], A[0][1], A[0][2], b[0]],
+    [A[1][0], A[1][1], A[1][2], b[1]],
+    [A[2][0], A[2][1], A[2][2], b[2]],
+  ];
+  for (let col = 0; col < 3; col++) {
+    let pivot = col;
+    for (let row = col + 1; row < 3; row++) {
+      if (Math.abs(m[row][col]) > Math.abs(m[pivot][col])) pivot = row;
+    }
+    if (Math.abs(m[pivot][col]) < 1e-12) return null;
+    [m[col], m[pivot]] = [m[pivot], m[col]];
+    const div = m[col][col];
+    for (let j = col; j < 4; j++) m[col][j] /= div;
+    for (let row = 0; row < 3; row++) {
+      if (row === col) continue;
+      const f = m[row][col];
+      for (let j = col; j < 4; j++) m[row][j] -= f * m[col][j];
+    }
+  }
+  return [m[0][3], m[1][3], m[2][3]];
+}
+
+/** Algebraic Kåsa least-squares circle fit in 2D. */
+function fitCircle2D(pts: Array<[number, number]>): { cx: number; cy: number; r: number } | null {
+  const n = pts.length;
+  if (n < 6) return null;
+  let mu = 0;
+  let mv = 0;
+  for (const [u, v] of pts) {
+    mu += u;
+    mv += v;
+  }
+  mu /= n;
+  mv /= n;
+
+  let suu = 0, suv = 0, svv = 0, suuu = 0, svvv = 0, suvv = 0, svuu = 0;
+  for (const [uRaw, vRaw] of pts) {
+    const u = uRaw - mu;
+    const v = vRaw - mv;
+    const uu = u * u;
+    const vv = v * v;
+    suu += uu;
+    suv += u * v;
+    svv += vv;
+    suuu += uu * u;
+    svvv += vv * v;
+    suvv += u * vv;
+    svuu += v * uu;
+  }
+
+  // Solve: 2·suu·a + 2·suv·b + 0·c? Better: standard 3x3 normal equations for 2·a·u + 2·b·v + c = u^2 + v^2
+  const A = [
+    [2 * suu, 2 * suv, 0],
+    [2 * suv, 2 * svv, 0],
+    [0, 0, n],
+  ];
+  const rhs = [suuu + suvv, svvv + svuu, suu + svv];
+  const sol = solve3x3(A, rhs);
+  if (!sol) return null;
+  const [a, b, c] = sol;
+  const r2 = a * a + b * b + c;
+  if (!Number.isFinite(r2) || r2 <= 0) return null;
+  return { cx: mu + a, cy: mv + b, r: Math.sqrt(r2) };
+}
+
 /**
- * Detects cylindrical bores along each principal axis.
+ * Detects cylindrical bores (holes) along each principal axis.
  *
- * A bore shows up as a ring of triangles whose normals all point at a shared axis line. For
- * each axis this collects triangles facing inward, groups their perpendicular distance from
- * the centroid-of-ring, and keeps groups whose radius is tight enough to be a real cylinder.
+ * Groups smooth-connected wall triangles perpendicular to each axis, fits each smooth
+ * component to a 2D circle around its own center `(cx, cy)`, and keeps only true inward-facing
+ * circular bores with tight radial residuals and >= 200° angular coverage.
  */
 function findBoreDiameters(
   positions: Float32Array,
   indices: Uint32Array,
   bbox: [number, number, number, number, number, number],
-  limit = 6,
+  limit = 8,
 ): number[] {
   const axes: Array<0 | 1 | 2> = [0, 1, 2];
   const found: number[] = [];
@@ -132,8 +200,23 @@ function findBoreDiameters(
   for (const axis of axes) {
     const u = (axis + 1) % 3;
     const v = (axis + 2) % 3;
-    // Radius histogram keyed to 0.25 mm, weighted by triangle area.
-    const hist = new Map<number, { area: number; radiusSum: number; count: number; cuSum: number; cvSum: number }>();
+    const spanU = bbox[u + 3] - bbox[u];
+    const spanV = bbox[v + 3] - bbox[v];
+    const maxAllowedDia = Math.min(spanU, spanV) * 0.99;
+    if (maxAllowedDia < 0.8) continue;
+
+    interface WallTri {
+      nu: number;
+      nv: number;
+      area: number;
+      cu: number;
+      cv: number;
+      vKeys: [string, string, string];
+      pts2: [[number, number], [number, number], [number, number]];
+    }
+
+    const wallTris: WallTri[] = [];
+    const vertToTris = new Map<string, number[]>();
 
     for (let i = 0; i < indices.length; i += 3) {
       const a = indices[i] * 3;
@@ -148,34 +231,120 @@ function findBoreDiameters(
       const n = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
       const len = Math.hypot(n[0], n[1], n[2]);
       if (len < 1e-9) continue;
-      // A cylinder wall's normal is perpendicular to the cylinder axis.
+      // Cylinder wall normal must be perpendicular to the cylinder axis.
       if (Math.abs(n[axis] / len) > 0.15) continue;
 
-      const area = len / 2;
-      const cu = (positions[a + u] + positions[b + u] + positions[c + u]) / 3;
-      const cv = (positions[a + v] + positions[b + v] + positions[c + v]) / 3;
-      const radius = Math.hypot(cu, cv);
-      if (radius < 0.4) continue;
-      const bin = Math.round(radius * 4);
-      const entry = hist.get(bin);
-      if (entry) {
-        entry.area += area;
-        entry.radiusSum += radius * area;
-        entry.count++;
-        entry.cuSum += cu;
-        entry.cvSum += cv;
-      } else {
-        hist.set(bin, { area, radiusSum: radius * area, count: 1, cuSum: cu, cvSum: cv });
+      const nu = n[u] / len;
+      const nv = n[v] / len;
+      const n2Len = Math.hypot(nu, nv);
+      if (n2Len < 0.5) continue;
+
+      const q = (idx: number) =>
+        `${Math.round(positions[idx] * 100)},${Math.round(positions[idx + 1] * 100)},${Math.round(positions[idx + 2] * 100)}`;
+      const vKeys: [string, string, string] = [q(a), q(b), q(c)];
+      const triIdx = wallTris.length;
+      wallTris.push({
+        nu: nu / n2Len,
+        nv: nv / n2Len,
+        area: len * 0.5,
+        cu: (positions[a + u] + positions[b + u] + positions[c + u]) / 3,
+        cv: (positions[a + v] + positions[b + v] + positions[c + v]) / 3,
+        vKeys,
+        pts2: [
+          [positions[a + u], positions[a + v]],
+          [positions[b + u], positions[b + v]],
+          [positions[c + u], positions[c + v]],
+        ],
+      });
+      for (const vk of vKeys) {
+        const list = vertToTris.get(vk);
+        if (list) list.push(triIdx);
+        else vertToTris.set(vk, [triIdx]);
       }
     }
 
-    const span = Math.max(bbox[3] - bbox[0], bbox[4] - bbox[1], bbox[5] - bbox[2]);
-    for (const entry of hist.values()) {
-      // Needs enough triangles to be a swept wall rather than a stray coplanar sliver.
-      if (entry.count < 10) continue;
-      const radius = entry.radiusSum / Math.max(1e-9, entry.area);
-      if (radius > span) continue;
-      found.push(Number((radius * 2).toFixed(2)));
+    const visited = new Uint8Array(wallTris.length);
+    for (let start = 0; start < wallTris.length; start++) {
+      if (visited[start]) continue;
+      visited[start] = 1;
+      const comp: number[] = [start];
+      for (let qIdx = 0; qIdx < comp.length; qIdx++) {
+        const cur = wallTris[comp[qIdx]];
+        for (const vk of cur.vKeys) {
+          const neighbors = vertToTris.get(vk);
+          if (!neighbors) continue;
+          for (const nbIdx of neighbors) {
+            if (visited[nbIdx]) continue;
+            const nb = wallTris[nbIdx];
+            // Only merge smoothly curving wall facets (excludes 90° flat corners).
+            if (cur.nu * nb.nu + cur.nv * nb.nv > 0.7) {
+              visited[nbIdx] = 1;
+              comp.push(nbIdx);
+            }
+          }
+        }
+      }
+
+      if (comp.length < 8) continue;
+
+      // Deduplicate 2D cross-section vertices for circle fitting.
+      const ptMap = new Map<string, [number, number]>();
+      for (const idx of comp) {
+        for (const p of wallTris[idx].pts2) {
+          const k = `${Math.round(p[0] * 100)},${Math.round(p[1] * 100)}`;
+          if (!ptMap.has(k)) ptMap.set(k, p);
+        }
+      }
+      const uniquePts = Array.from(ptMap.values());
+      const fit = fitCircle2D(uniquePts);
+      if (!fit) continue;
+
+      const dia = fit.r * 2;
+      if (fit.r < 0.4 || dia > maxAllowedDia) continue;
+
+      // 1. Tight radial residual check
+      let maxErr = 0;
+      let sqErrSum = 0;
+      const angles: number[] = new Array(uniquePts.length);
+      for (let k = 0; k < uniquePts.length; k++) {
+        const du = uniquePts[k][0] - fit.cx;
+        const dv = uniquePts[k][1] - fit.cy;
+        const err = Math.abs(Math.hypot(du, dv) - fit.r);
+        if (err > maxErr) maxErr = err;
+        sqErrSum += err * err;
+        angles[k] = Math.atan2(dv, du);
+      }
+      const rmsErr = Math.sqrt(sqErrSum / uniquePts.length);
+      if (maxErr > Math.max(0.2, 0.05 * fit.r) || rmsErr > Math.max(0.1, 0.025 * fit.r)) {
+        continue;
+      }
+
+      // 2. Angular sweep check (>= 200° rejects flat walls and 90° corner fillets)
+      angles.sort((a, b) => a - b);
+      let maxGap = Math.PI * 2 - (angles[angles.length - 1] - angles[0]);
+      for (let k = 1; k < angles.length; k++) {
+        const gap = angles[k] - angles[k - 1];
+        if (gap > maxGap) maxGap = gap;
+      }
+      const sweepRad = Math.PI * 2 - maxGap;
+      if (sweepRad < (200 * Math.PI) / 180) continue;
+
+      // 3. Inward-facing normal check: a bore's outward solid normals point TOWARD (cx, cy).
+      let inwardWeight = 0;
+      let totalArea = 0;
+      for (const idx of comp) {
+        const tri = wallTris[idx];
+        const ru = tri.cu - fit.cx;
+        const rv = tri.cv - fit.cy;
+        const rLen = Math.hypot(ru, rv) || 1;
+        const radialDot = (tri.nu * ru + tri.nv * rv) / rLen;
+        inwardWeight += radialDot * tri.area;
+        totalArea += tri.area;
+      }
+      const avgRadialDot = inwardWeight / Math.max(1e-9, totalArea);
+      if (avgRadialDot > -0.7) continue; // outward boss, not an internal hole/bore
+
+      found.push(Number(dia.toFixed(2)));
     }
   }
 

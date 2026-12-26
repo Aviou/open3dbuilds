@@ -15,6 +15,7 @@ import {
   KeyRound,
   Loader2,
   MapPin,
+  RotateCcw,
   Sparkles,
   Square,
   X,
@@ -303,7 +304,7 @@ export function ChatSidebar() {
 
               <div className="whitespace-pre-wrap">{renderFormattedText(msg.content)}</div>
 
-              {/* One-click "Connect API Key" callout from the local parametric generator */}
+              {/* One-click "Connect API Key" callout on auth/config failure */}
               {msg.connectKeyCta && (
                 <button
                   type="button"
@@ -322,6 +323,29 @@ export function ChatSidebar() {
                       Anthropic, OpenAI, Gemini, DeepSeek, OpenRouter, Ollama or any compatible endpoint
                     </div>
                   </div>
+                </button>
+              )}
+
+              {/* One-click Retry callout on timeout or transient model failure */}
+              {msg.retryAction && !chatBusy && (
+                <button
+                  type="button"
+                  data-testid="retry-ai-cta"
+                  onClick={() => {
+                    const retry = msg.retryAction!;
+                    void submitAiAction({
+                      kind: retry.freshBuild ? "home_prompt" : "chat_message",
+                      text: retry.prompt,
+                      attachments: retry.attachments.map((dataUrl, i) => ({
+                        name: `reference-${i + 1}.png`,
+                        dataUrl,
+                      })),
+                    });
+                  }}
+                  className="mt-2.5 flex items-center gap-1.5 rounded-xl border border-black/15 bg-[#faf9f5] px-3 py-1.5 text-[12.5px] font-semibold text-[#000000e6] transition hover:border-[#2563eb]/40 hover:bg-[#e7f2fc]/60"
+                >
+                  <RotateCcw className="h-3.5 w-3.5 text-[#2563eb]" />
+                  <span>Retry generation</span>
                 </button>
               )}
 

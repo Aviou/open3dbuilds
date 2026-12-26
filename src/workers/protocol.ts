@@ -229,9 +229,13 @@ export interface CustomPrimitiveSpec {
   name: string;
   kind: "box" | "cylinder" | "sphere" | "rounded_box" | "capsule" | "torus" | "cone" | "sdf_gyroid";
   operation?: "add" | "subtract";
+  /** Optional list of additive primitive IDs this subtract operation targets. */
+  targetIds?: string[];
+  /** 3D geometric CENTER [cx, cy, cz] in mm (Z-up). */
   position: [number, number, number];
   rotationDeg?: [number, number, number];
-  size: [number, number, number]; // [w, d, h] or [r, h, bevel]
+  /** Full exterior dimensions [widthX, depthY, heightZ] in mm. */
+  size: [number, number, number];
   bevel?: number;
   colorHex: string;
   material?: MaterialKind;

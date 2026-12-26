@@ -2,9 +2,10 @@
 
 import { streamText } from "ai";
 import { extractByokFromRequest, resolveModelForRole } from "@/lib/ai/model-router";
+import { sanitizeAiError } from "@/lib/ai/error-sanitize";
 import { ORCHESTRATOR_PROMPT } from "@/lib/ai/prompts";
 
-export const maxDuration = 60;
+export const maxDuration = 120;
 
 export async function POST(req: Request) {
   try {
@@ -40,7 +41,7 @@ export async function POST(req: Request) {
 
     return result.toTextStreamResponse();
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Chat orchestration failed";
+    const message = sanitizeAiError(err, "Chat orchestration failed");
     return Response.json({ error: message }, { status: message === "NO_BYOK_KEY" ? 401 : 500 });
   }
 }

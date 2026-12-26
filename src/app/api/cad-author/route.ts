@@ -1,11 +1,13 @@
 // Parametric CAD Author & Iterative Refinement Endpoint (Vercel AI SDK v5)
 
-import { generateStructuredObject } from "@/lib/ai/structured-output";
+import { generateStructuredObject, shouldPreferTextJson } from "@/lib/ai/structured-output";
 import { extractByokFromRequest, resolveModelForRole } from "@/lib/ai/model-router";
+import { toAiImagePart, type AiImagePart } from "@/lib/ai/image-part";
+import { sanitizeAiError } from "@/lib/ai/error-sanitize";
 import { CAD_AUTHOR_PROMPT } from "@/lib/ai/prompts";
 import { CadAuthorOutputSchema } from "@/lib/ai/schemas";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 export async function POST(req: Request) {
   try {
@@ -14,6 +16,10 @@ export async function POST(req: Request) {
       assemblyId: string;
       currentParams: Record<string, number>;
       paramDefs: unknown[];
+      /** Current custom assembly primitives so follow-up edits can modify existing geometry. */
+      currentCustomAssembly?: unknown;
+      /** Measured feature digests when an imported mesh is loaded. */
+      importDigests?: unknown[];
       /** Open 3D Pin Notes with exact mm coordinates and surface normals. */
       pinNotes?: Array<{
         index: number;
@@ -41,6 +47,12 @@ export async function POST(req: Request) {
       `Iteration: ${body.iteration ?? 1}`,
       `User Request: ${body.userPrompt}`,
       `Current Assembly ID: ${body.assemblyId}`,
+      body.currentCustomAssembly
+        ? `Current Custom Assembly (modify these primitives directly and return the full updated customAssembly): ${JSON.stringify(body.currentCustomAssembly)}`
+        : "",
+      body.importDigests && body.importDigests.length > 0
+        ? `Imported Mesh Feature Digest (use these measured dimensions as baseline): ${JSON.stringify(body.importDigests)}`
+        : "",
       `Current Parameters: ${JSON.stringify(body.currentParams)}`,
       `Parameter Definitions: ${JSON.stringify(body.paramDefs)}`,
       body.pinNotes && body.pinNotes.length > 0
@@ -54,30 +66,76 @@ export async function POST(req: Request) {
       .filter(Boolean)
       .join("\n");
 
-    const content: Array<{ type: "text"; text: string } | { type: "image"; image: string }> = [
+    const content: Array<{ type: "text"; text: string } | AiImagePart> = [
       { type: "text", text: textPrompt },
     ];
 
     if (resolved.supportsVision && body.referenceImages?.length) {
       for (const img of body.referenceImages.slice(0, 3)) {
-        content.push({ type: "image", image: img });
+        content.push(toAiImagePart(img));
       }
     }
 
-    const { object } = await generateStructuredObject({
-      model: resolved.model,
-      schema: CadAuthorOutputSchema,
-      system: CAD_AUTHOR_PROMPT,
-      messages: [{ role: "user", content }],
-      temperature: 0.15,
-    });
+    const runAuthor = async () => {
+      const { object } = await generateStructuredObject({
+        model: resolved.model,
+        schema: CadAuthorOutputSchema,
+        system: CAD_AUTHOR_PROMPT,
+        messages: [{ role: "user", content }],
+        temperature: 0.15,
+        preferTextJson: shouldPreferTextJson(cfg.baseUrl, resolved.modelId),
+      });
+      return {
+        ...object,
+        modelUsed: `${resolved.provider}:${resolved.modelId}`,
+      };
+    };
 
-    return Response.json({
-      ...object,
-      modelUsed: `${resolved.provider}:${resolved.modelId}`,
-    });
+    // When the browser requests keepalive streaming, emit periodic JSON whitespace newlines so
+    // reverse proxies / serverless gateways do not kill slow reasoning models with 504 at 60s.
+    if (req.headers.get("x-keepalive") === "1") {
+      const encoder = new TextEncoder();
+      const stream = new ReadableStream({
+        async start(controller) {
+          controller.enqueue(encoder.encode(" \n"));
+          const heartbeat = setInterval(() => {
+            try {
+              controller.enqueue(encoder.encode("\n"));
+            } catch {
+              // stream closed
+            }
+          }, 5000);
+          try {
+            const payload = await runAuthor();
+            controller.enqueue(encoder.encode(JSON.stringify(payload)));
+          } catch (err) {
+            const message = sanitizeAiError(err, "CAD Author failed");
+            controller.enqueue(
+              encoder.encode(
+                JSON.stringify({
+                  error: message,
+                  status: message === "NO_BYOK_KEY" ? 401 : 500,
+                }),
+              ),
+            );
+          } finally {
+            clearInterval(heartbeat);
+            controller.close();
+          }
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+        },
+      });
+    }
+
+    return Response.json(await runAuthor());
   } catch (err) {
-    const message = err instanceof Error ? err.message : "CAD Author failed";
+    const message = sanitizeAiError(err, "CAD Author failed");
     return Response.json({ error: message }, { status: message === "NO_BYOK_KEY" ? 401 : 500 });
   }
 }
