@@ -369,10 +369,10 @@ Released under the **[MIT License](LICENSE)**.
 **[GitHub](https://github.com/open3dbuilds/open3dbuilds)** &nbsp;·&nbsp;
 **[Issues](https://github.com/open3dbuilds/open3dbuilds/issues)**
 
-<a href="https://star-history.com/#open3dbuilds/open3dbuilds&Date">
+<a href="https://www.star-history.com/?type=date&repos=open3dbuilds%2Fopen3dbuilds">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=open3dbuilds/open3dbuilds&type=Date&theme=dark">
-    <img src="https://api.star-history.com/svg?repos=open3dbuilds/open3dbuilds&type=Date" width="620" alt="open3dbuilds star history">
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=open3dbuilds/open3dbuilds&type=date&theme=dark">
+    <img src="https://api.star-history.com/svg?repos=open3dbuilds/open3dbuilds&type=date" width="620" alt="open3dbuilds star history">
   </picture>
 </a>
 
