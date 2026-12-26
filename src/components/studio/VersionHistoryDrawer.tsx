@@ -44,7 +44,7 @@ export function VersionHistoryDrawer() {
   return (
     <aside
       data-testid="versions-drawer"
-      className="o3d-drawer pointer-events-auto absolute right-3 top-14 z-20 flex max-h-[calc(100%-122px)] w-[308px] flex-col overflow-hidden"
+      className="o3d-drawer pointer-events-auto absolute right-2 sm:right-3 top-14 z-20 flex max-h-[calc(100%-148px)] md:max-h-[calc(100%-122px)] w-[min(308px,calc(100%-16px))] flex-col overflow-hidden"
     >
       <div className="flex items-center justify-between border-b border-black/8 px-3 py-2.5">
         <div className="flex items-center gap-2">

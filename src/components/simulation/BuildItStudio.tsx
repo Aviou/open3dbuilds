@@ -1055,10 +1055,10 @@ export function BuildItOverlayUI() {
 
   return (
     <>
-      {/* Right-hand Build it Side Drawer (330px) */}
+      {/* Right-hand Build it Side Drawer (330px on desktop, responsive width on mobile) */}
       <aside
         data-testid="build-it-drawer"
-        className="o3d-drawer pointer-events-auto absolute right-3 top-14 z-20 flex max-h-[calc(100%-130px)] w-[330px] flex-col overflow-hidden"
+        className="o3d-drawer pointer-events-auto absolute right-2 sm:right-3 top-14 z-20 flex max-h-[calc(100%-190px)] md:max-h-[calc(100%-130px)] w-[min(330px,calc(100%-16px))] flex-col overflow-hidden"
       >
         {buildDrawerTab === "steps" ? (
           <div className="flex-1 overflow-y-auto p-3 space-y-3">
@@ -1448,7 +1448,7 @@ export function BuildItOverlayUI() {
       </aside>
 
       {/* Bottom Synchronized Build-it Step Scrubber Player */}
-      <div className="pointer-events-auto absolute bottom-7 left-1/2 z-20 flex -translate-x-1/2 flex-col items-center gap-1.5">
+      <div className="pointer-events-auto absolute bottom-[66px] md:bottom-7 left-1/2 z-20 flex max-w-[calc(100%-16px)] -translate-x-1/2 flex-col items-center gap-1.5">
         <div className="rounded-full bg-[#0b0b0b]/85 px-3 py-0.5 text-[11.5px] font-medium text-white shadow">
           Step {activeStep.index} of {steps.length} · {activeStep.title}
         </div>

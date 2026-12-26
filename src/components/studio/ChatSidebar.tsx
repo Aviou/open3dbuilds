@@ -9,12 +9,15 @@ import {
   ArrowUp,
   Box,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   ImagePlus,
   KeyRound,
   Loader2,
   MapPin,
+  MessageSquare,
   RotateCcw,
   Sparkles,
   Square,
@@ -181,6 +184,7 @@ export function ChatSidebar() {
 
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<Array<{ name: string; dataUrl: string }>>([]);
+  const [mobileOpen, setMobileOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const scrollEndRef = useRef<HTMLDivElement>(null);
 
@@ -188,8 +192,14 @@ export function ChatSidebar() {
     if (composerPrefill) {
       setInput(composerPrefill);
       setComposerPrefill(null);
+      setMobileOpen(true);
     }
   }, [composerPrefill, setComposerPrefill]);
+
+  // Auto-open mobile drawer when a brand-new AI request begins so the user sees progress.
+  useEffect(() => {
+    if (chatBusy) setMobileOpen(true);
+  }, [chatBusy]);
 
   const handleImageFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
@@ -255,25 +265,120 @@ export function ChatSidebar() {
         ];
 
   return (
-    <aside className="flex h-full w-[38%] min-w-[330px] max-w-[460px] shrink-0 flex-col border-r border-black/8 bg-white">
-      {/* Top 45px Session Bar */}
-      <div className="flex h-[45px] shrink-0 items-center justify-between border-b border-black/8 px-3.5">
-        <div className="flex items-center gap-2 min-w-0">
+    <>
+      {/* Mobile (<768px) Collapsed Bottom Chat Bar — keeps 3D viewport 100% full-width */}
+      {!mobileOpen && (
+        <div
+          data-testid="mobile-chat-bar"
+          className="fixed inset-x-0 bottom-0 z-30 flex h-[56px] items-center gap-1.5 border-t border-black/10 bg-white/95 px-2.5 backdrop-blur-md shadow-[0_-4px_16px_rgba(0,0,0,0.08)] md:hidden"
+        >
           <button
             type="button"
-            data-testid="sidebar-home-btn"
-            onClick={goHome}
-            title="New build — back to the prompt home screen"
-            className="flex min-w-0 items-center gap-2 rounded-lg px-1 py-0.5 transition hover:bg-black/[0.055]"
+            data-testid="mobile-chat-expand-btn"
+            onClick={() => setMobileOpen(true)}
+            className="flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-black/10 bg-[#faf9f5] px-2.5 text-[12px] font-semibold text-[#000000dd] active:bg-black/5"
+            title="Expand AI chat drawer"
           >
-            <IsoLogoMark className="h-[19px] w-[19px] shrink-0" />
-            <span className="truncate text-[13.5px] font-semibold text-[#000000e6]">open3dbuilds</span>
+            {chatBusy ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#d97757]" />
+            ) : (
+              <MessageSquare className="h-3.5 w-3.5 text-[#2563eb]" />
+            )}
+            <span>Chat</span>
+            {chatMessages.length > 0 && (
+              <span className="rounded-full bg-black/[0.08] px-1.5 py-0.5 font-mono-num text-[10px] text-[#000000aa]">
+                {chatMessages.length}
+              </span>
+            )}
+            <ChevronUp className="h-3.5 w-3.5 text-[#00000066]" />
           </button>
-          <span className="truncate rounded-md bg-black/[0.05] px-1.5 py-0.5 text-[11px] font-medium text-[#00000099]">
-            {projectTitle}
-          </span>
+
+          <input
+            type="text"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                setMobileOpen(true);
+                void handleSend();
+              }
+            }}
+            placeholder="Describe a change or new build…"
+            className="h-9 min-w-0 flex-1 rounded-xl border border-black/12 bg-white px-3 text-[13px] text-[#000000e6] outline-none placeholder:text-[#00000055] focus:border-[#257de0]"
+          />
+
+          <button
+            type="button"
+            disabled={!input.trim() && attachments.length === 0}
+            onClick={() => {
+              setMobileOpen(true);
+              void handleSend();
+            }}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#0b0b0b] text-white transition hover:bg-[#2a2a2a] disabled:opacity-30"
+            title="Send"
+          >
+            <ArrowUp className="h-4 w-4" />
+          </button>
         </div>
-      </div>
+      )}
+
+      {/* Mobile Backdrop when Chat Drawer is expanded */}
+      {mobileOpen && (
+        <div
+          data-testid="mobile-chat-backdrop"
+          onClick={() => setMobileOpen(false)}
+          className="fixed inset-0 z-30 bg-black/25 backdrop-blur-[1px] md:hidden"
+        />
+      )}
+
+      {/* Desktop Left Split-Pane Sidebar / Mobile 68dvh Bottom Sheet Drawer */}
+      <aside
+        data-testid="chat-sidebar"
+        className={`${
+          mobileOpen
+            ? "fixed inset-x-0 bottom-0 z-40 flex h-[68dvh] max-h-[640px] flex-col rounded-t-2xl border-t border-black/12 bg-white shadow-[0_-12px_36px_rgba(0,0,0,0.18)]"
+            : "hidden"
+        } md:static md:z-auto md:flex md:h-full md:max-h-none md:w-[38%] md:min-w-[330px] md:max-w-[460px] md:shrink-0 md:flex-col md:rounded-none md:border-r md:border-t-0 md:border-black/8 md:bg-white md:shadow-none`}
+      >
+        {/* Mobile Drag Handle */}
+        <button
+          type="button"
+          onClick={() => setMobileOpen(false)}
+          aria-label="Collapse chat drawer"
+          className="flex w-full shrink-0 items-center justify-center pt-2 pb-1 md:hidden"
+        >
+          <span className="h-1 w-10 rounded-full bg-black/20" />
+        </button>
+
+        {/* Top 45px Session Bar */}
+        <div className="flex h-[45px] shrink-0 items-center justify-between border-b border-black/8 px-3.5">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              data-testid="sidebar-home-btn"
+              onClick={goHome}
+              title="New build — back to the prompt home screen"
+              className="flex min-w-0 items-center gap-2 rounded-lg px-1 py-0.5 transition hover:bg-black/[0.055]"
+            >
+              <IsoLogoMark className="h-[19px] w-[19px] shrink-0" />
+              <span className="truncate text-[13.5px] font-semibold text-[#000000e6]">open3dbuilds</span>
+            </button>
+            <span className="truncate rounded-md bg-black/[0.05] px-1.5 py-0.5 text-[11px] font-medium text-[#00000099]">
+              {projectTitle}
+            </span>
+          </div>
+          <button
+            type="button"
+            data-testid="mobile-chat-collapse-btn"
+            onClick={() => setMobileOpen(false)}
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#00000080] hover:bg-black/5 md:hidden"
+            title="Minimize chat"
+            aria-label="Minimize chat"
+          >
+            <ChevronDown className="h-4 w-4" />
+          </button>
+        </div>
 
       {/* Scrolling Message Stream */}
       <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3.5">
@@ -562,5 +667,6 @@ export function ChatSidebar() {
         </div>
       </div>
     </aside>
+    </>
   );
 }

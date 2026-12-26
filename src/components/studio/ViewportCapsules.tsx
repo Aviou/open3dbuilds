@@ -158,7 +158,7 @@ export function EditorCornerBar() {
   ];
 
   return (
-    <div className="pointer-events-auto absolute right-3 top-3 z-20 flex items-center gap-1.5">
+    <div className="pointer-events-auto absolute right-2 sm:right-3 top-2 sm:top-3 z-20 flex items-center gap-1.5">
       <div className="o3d-capsule relative flex h-9 items-center gap-0.5 p-1">
         {/* Reset */}
         <button
@@ -167,11 +167,11 @@ export function EditorCornerBar() {
             requestCameraView("home");
             setExplodeAmount(0);
           }}
-          className="flex h-7 items-center gap-1 rounded-md px-2 text-[12.5px] font-medium text-[#000000cc] hover:bg-black/5"
+          className="flex h-7 items-center gap-1 rounded-md px-1.5 sm:px-2 text-[12.5px] font-medium text-[#000000cc] hover:bg-black/5"
           title="Reset view (0)"
         >
           <RotateCcw className="h-3.5 w-3.5" />
-          <span>Reset</span>
+          <span className="hidden sm:inline">Reset</span>
         </button>
 
         <div className="mx-0.5 h-4 w-px bg-black/10" />
@@ -436,7 +436,7 @@ export function MiniViewCube() {
   if (mode !== "editor" || !keepViewCube) return null;
 
   return (
-    <div className="pointer-events-auto absolute bottom-10 left-3 z-20 flex flex-col items-center gap-1 rounded-xl border border-black/10 bg-white/90 p-1.5 shadow-sm backdrop-blur-sm">
+    <div className="pointer-events-auto hidden md:flex absolute bottom-10 left-3 z-20 flex-col items-center gap-1 rounded-xl border border-black/10 bg-white/90 p-1.5 shadow-sm backdrop-blur-sm">
       <button
         type="button"
         onClick={() => requestCameraView("top")}
@@ -508,10 +508,10 @@ export function EditorFootBar() {
         : `${sectionOffsetMm.toFixed(0)} mm`;
 
     return (
-      <div className="pointer-events-auto absolute bottom-7 left-1/2 z-20 -translate-x-1/2">
+      <div className="pointer-events-auto absolute bottom-[66px] md:bottom-7 left-1/2 z-20 max-w-[calc(100%-16px)] -translate-x-1/2">
         <div
           data-testid="section-bar"
-          className="o3d-capsule flex h-10 items-center gap-1.5 px-2"
+          className="o3d-capsule flex h-10 items-center gap-1.5 overflow-x-auto px-2"
         >
           <span className="px-1.5 text-[12px] font-medium text-[#00000099]">Section</span>
           <div className="flex items-center rounded-md bg-black/[0.05] p-0.5">
@@ -571,10 +571,10 @@ export function EditorFootBar() {
   // Context 2: Blueprint Manual Edit bar (Select / Freehand / Rect / Circle / Line / Done)
   if (activeTool === "edit_by_hand") {
     return (
-      <div className="pointer-events-auto absolute bottom-7 left-1/2 z-20 -translate-x-1/2">
+      <div className="pointer-events-auto absolute bottom-[66px] md:bottom-7 left-1/2 z-20 max-w-[calc(100%-16px)] -translate-x-1/2">
         <div
           data-testid="blueprint-toolbar"
-          className="o3d-capsule flex h-10 items-center gap-1 px-1.5"
+          className="o3d-capsule flex h-10 items-center gap-1 overflow-x-auto px-1.5"
         >
           <button
             type="button"
@@ -641,7 +641,7 @@ export function EditorFootBar() {
 
   // Context 3: Standard Editor Foot Bar
   return (
-    <div className="pointer-events-auto absolute bottom-7 left-1/2 z-20 -translate-x-1/2">
+    <div className="pointer-events-auto absolute bottom-[66px] md:bottom-7 left-1/2 z-20 max-w-[calc(100%-16px)] -translate-x-1/2">
       <div className="o3d-capsule relative flex h-10 items-center gap-0.5 p-1">
         {/* Split Select / Pan / Zoom button */}
         <div className="flex items-center">
@@ -712,14 +712,14 @@ export function EditorFootBar() {
           type="button"
           data-testid="pin-note-btn"
           onClick={() => setActiveTool(activeTool === "pin_note" ? "select" : "pin_note")}
-          className={`flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[12.5px] font-medium transition ${
+          className={`flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 sm:px-2.5 text-[12px] sm:text-[12.5px] font-medium transition ${
             activeTool === "pin_note"
               ? "bg-[#e7f2fc] text-[#257de0]"
               : "text-[#000000e6] hover:bg-black/5"
           }`}
           title="Pin a note on an exact 3D surface point (P · or Alt + Click)"
         >
-          <MapPin className="h-3.5 w-3.5" />
+          <MapPin className="h-3.5 w-3.5 shrink-0" />
           <span>Pin Note</span>
         </button>
 
@@ -728,14 +728,14 @@ export function EditorFootBar() {
           type="button"
           data-testid="change-pin-btn"
           onClick={() => setActiveTool(activeTool === "change" ? "select" : "change")}
-          className={`flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[12.5px] font-medium transition ${
+          className={`flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 sm:px-2.5 text-[12px] sm:text-[12.5px] font-medium transition ${
             activeTool === "change"
               ? "bg-[#e7f2fc] text-[#257de0]"
               : "text-[#000000e6] hover:bg-black/5"
           }`}
           title="Pin a 3D region to ask the AI agent to modify"
         >
-          <MessageCircle className="h-3.5 w-3.5" />
+          <MessageCircle className="h-3.5 w-3.5 shrink-0" />
           <span>Change</span>
         </button>
 

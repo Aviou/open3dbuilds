@@ -940,7 +940,7 @@ export function TryItOverlayUI() {
       {/* Top-Left Live 6-DOF Physics Telemetry Pill */}
       <div
         data-testid="try-it-readout"
-        className="o3d-capsule pointer-events-auto absolute left-3 top-3 z-20 flex items-center gap-2 px-3 py-1.5 text-[12px]"
+        className="o3d-capsule pointer-events-auto absolute left-2 sm:left-3 top-14 md:top-3 z-20 flex max-w-[calc(100%-16px)] md:max-w-[52%] items-center gap-2 px-3 py-1.5 text-[11.5px] sm:text-[12px]"
       >
         <CheckCircle2 className="h-3.5 w-3.5 text-[#10a122]" />
         <span className="font-semibold text-[#000000e6]">{activeScene.title}:</span>
@@ -948,7 +948,7 @@ export function TryItOverlayUI() {
       </div>
 
       {/* Bottom Scenario Bar with Drop/Throw Test + Reset */}
-      <div className="pointer-events-auto absolute bottom-7 left-1/2 z-20 flex -translate-x-1/2 flex-col items-center gap-2">
+      <div className="pointer-events-auto absolute bottom-[66px] md:bottom-7 left-1/2 z-20 flex max-w-[calc(100%-16px)] -translate-x-1/2 flex-col items-center gap-2">
         {activeScene.sliderLabel && (
           <div className="o3d-capsule flex items-center gap-3 px-3 py-1.5 text-[12px]">
             <span className="font-medium text-[#000000aa]">{activeScene.sliderLabel}</span>
@@ -968,7 +968,7 @@ export function TryItOverlayUI() {
           </div>
         )}
 
-        <div className="o3d-capsule flex h-10 items-center gap-1 p-1">
+        <div className="o3d-capsule flex h-10 max-w-full items-center gap-1 overflow-x-auto p-1">
           <div className="flex items-center rounded-md bg-black/[0.05] p-0.5">
             {tryItScenes.map((sc) => (
               <button

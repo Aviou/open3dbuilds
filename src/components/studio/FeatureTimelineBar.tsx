@@ -77,7 +77,7 @@ export function FeatureTimelineBar() {
 
   if (!timelineOpen) {
     return (
-      <div className="pointer-events-auto absolute bottom-[74px] left-1/2 z-20 -translate-x-1/2">
+      <div className="pointer-events-auto absolute bottom-[114px] md:bottom-[74px] left-1/2 z-20 -translate-x-1/2">
         <button
           type="button"
           data-testid="timeline-open-btn"
@@ -94,8 +94,8 @@ export function FeatureTimelineBar() {
   }
 
   return (
-    <div className="pointer-events-auto absolute bottom-[74px] left-1/2 z-20 -translate-x-1/2">
-      <div data-testid="timeline-bar" className="o3d-capsule flex h-10 items-center gap-1.5 px-2">
+    <div className="pointer-events-auto absolute bottom-[114px] md:bottom-[74px] left-1/2 z-20 max-w-[calc(100%-16px)] -translate-x-1/2">
+      <div data-testid="timeline-bar" className="o3d-capsule flex h-10 items-center gap-1.5 overflow-x-auto px-2">
         <button
           type="button"
           data-testid="timeline-replay-btn"

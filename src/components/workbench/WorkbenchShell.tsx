@@ -383,13 +383,13 @@ function WorkbenchView() {
 
           {/* Subtle Kernel Rebuilding Pill */}
           {isBuilding && (
-            <div className="pointer-events-none absolute left-3 bottom-10 z-20 rounded-full bg-[#0b0b0b]/75 px-2.5 py-1 text-[11px] font-medium text-white shadow">
+            <div className="pointer-events-none absolute left-3 bottom-[72px] md:bottom-10 z-20 rounded-full bg-[#0b0b0b]/75 px-2.5 py-1 text-[11px] font-medium text-white shadow">
               Rebuilding CAD kernel…
             </div>
           )}
 
-          {/* Bottom Compliance Disclaimer (Spec 05 §1) */}
-          <div className="pointer-events-auto absolute bottom-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap text-[11px] text-[#00000077]">
+          {/* Bottom Compliance Disclaimer (Spec 05 §1) — hidden on mobile so bottom chat bar stays clean */}
+          <div className="pointer-events-auto hidden md:block absolute bottom-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap text-[11px] text-[#00000077]">
             Have someone qualified check any design before it&apos;s used.{" "}
             <a
               data-testid="give-feedback-link"

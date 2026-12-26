@@ -30,7 +30,7 @@ export function StressTestPanel() {
     return (
       <aside
         data-testid="stress-test-panel"
-        className="o3d-drawer pointer-events-auto absolute right-3 top-14 z-20 w-[304px] overflow-hidden p-4"
+        className="o3d-drawer pointer-events-auto absolute right-2 sm:right-3 top-14 z-20 max-h-[calc(100%-148px)] md:max-h-[calc(100%-120px)] w-[min(304px,calc(100%-16px))] overflow-y-auto p-4"
       >
         <div className="flex items-center gap-2">
           <Activity className="h-4 w-4 text-[#00000077]" />
@@ -53,7 +53,7 @@ export function StressTestPanel() {
   return (
     <aside
       data-testid="stress-test-panel"
-      className="o3d-drawer pointer-events-auto absolute right-3 top-14 z-20 w-[304px] overflow-hidden p-3.5"
+      className="o3d-drawer pointer-events-auto absolute right-2 sm:right-3 top-14 z-20 max-h-[calc(100%-148px)] md:max-h-[calc(100%-120px)] w-[min(304px,calc(100%-16px))] overflow-y-auto p-3.5"
     >
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">

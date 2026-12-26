@@ -52,6 +52,7 @@ export function TopModeBar() {
   const [newViewOpen, setNewViewOpen] = useState(false);
   const [showcaseOpen, setShowcaseOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [mobileModeOpen, setMobileModeOpen] = useState(false);
   // Bumping this counter opens the Export dropdown; each ExportMenu instance owns its own
   // visibility, so Share drives exactly the one in this bar.
   const [exportOpenSignal, setExportOpenSignal] = useState(0);
@@ -91,9 +92,11 @@ export function TopModeBar() {
       : []),
   ];
 
+  const activeTab = allTabs.find((t) => t.id === mode) ?? allTabs[0];
+
   return (
     <header className="@container relative z-30 flex h-[45px] shrink-0 items-center justify-between gap-1.5 border-b border-black/8 bg-white px-2">
-      {/* Left: Home + Mode Segmented Control + New View (+) + Showcase Switcher */}
+      {/* Left: Home + Mode Switcher (dropdown on mobile <768px, segmented tabs on desktop) + Showcase Switcher */}
       <div className="flex min-w-0 flex-1 items-center gap-1">
         <button
           type="button"
@@ -107,10 +110,55 @@ export function TopModeBar() {
         </button>
         <div className="h-5 w-px shrink-0 bg-black/10" />
 
+        {/* Mobile (<768px) compact Mode dropdown */}
+        <div className="relative md:hidden">
+          <button
+            type="button"
+            data-testid="mobile-mode-switcher"
+            onClick={() => setMobileModeOpen((v) => !v)}
+            className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-black/[0.05] px-2.5 text-[12.5px] font-semibold text-[#000000e6]"
+          >
+            {activeTab.icon}
+            <span>{activeTab.label}</span>
+            <ChevronDown className="h-3 w-3 opacity-60" />
+          </button>
+          {mobileModeOpen && (
+            <>
+              <div className="fixed inset-0 z-40" onClick={() => setMobileModeOpen(false)} />
+              <div
+                data-testid="mobile-mode-menu"
+                className="o3d-capsule absolute left-0 top-9 z-50 w-[180px] p-1.5"
+              >
+                {allTabs.map((tab) => {
+                  const active = mode === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      data-testid={`mobile-mode-item-${tab.id}`}
+                      onClick={() => {
+                        setMode(tab.id);
+                        setMobileModeOpen(false);
+                      }}
+                      className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] font-medium ${
+                        active ? "bg-[#e7f2fc] text-[#257de0]" : "text-[#000000dd] hover:bg-black/5"
+                      }`}
+                    >
+                      {tab.icon}
+                      <span>{tab.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Desktop (>=768px) Mode Segmented Control */}
         <div
           role="tablist"
           aria-label="Workspace modes"
-          className="flex h-8 shrink-0 items-center rounded-lg bg-black/[0.05] p-0.5"
+          className="hidden md:flex h-8 shrink-0 items-center rounded-lg bg-black/[0.05] p-0.5"
         >
           {allTabs.map((tab) => {
             const active = mode === tab.id;
@@ -135,8 +183,8 @@ export function TopModeBar() {
           })}
         </div>
 
-        {/* New view (+) — exact 3-option Add View popover */}
-        <div className="relative shrink-0">
+        {/* New view (+) — desktop */}
+        <div className="relative hidden shrink-0 md:block">
           <button
             type="button"
             data-testid="add-view-btn"
@@ -197,17 +245,17 @@ export function TopModeBar() {
           )}
         </div>
 
-        {/* Built-in Showcase Assembly Picker — truncates gracefully on tighter desktop widths */}
-        <div className="relative min-w-0 border-l border-black/10 pl-1.5">
+        {/* Built-in Showcase Assembly Picker — icon-only on mobile, truncates on tighter desktop */}
+        <div className="relative min-w-0 md:border-l md:border-black/10 md:pl-1.5">
           <button
             type="button"
             data-testid="showcase-switcher"
             onClick={() => setShowcaseOpen((v) => !v)}
             title={assemblyId === "custom" ? "Custom Build" : SHOWCASE_ASSEMBLIES[assemblyId].title}
-            className="flex h-7 max-w-[130px] @[960px]:max-w-[180px] @[1220px]:max-w-[230px] items-center gap-1 rounded-lg border border-black/10 bg-[#faf9f5] px-2 text-[12px] font-medium text-[#000000cc] hover:bg-black/5"
+            className="flex h-7 max-w-[130px] @[960px]:max-w-[180px] @[1220px]:max-w-[230px] items-center gap-1 rounded-lg border border-black/10 bg-[#faf9f5] px-1.5 md:px-2 text-[12px] font-medium text-[#000000cc] hover:bg-black/5"
           >
             <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#d97757]" />
-            <span className="min-w-0 truncate">
+            <span className="hidden md:inline min-w-0 truncate">
               {assemblyId === "custom" ? "Custom Build" : SHOWCASE_ASSEMBLIES[assemblyId].title}
             </span>
             <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
@@ -258,13 +306,13 @@ export function TopModeBar() {
         </div>
       </div>
 
-      {/* Right: Version vN + 3D Pin + API Key + (Inline secondary OR More menu) + Download */}
+      {/* Right: Version vN + 3D Pin (desktop) + API Key + (Inline secondary OR More menu) + Download */}
       <div className="flex shrink-0 items-center gap-1">
         <button
           type="button"
           data-testid="versions-btn"
           onClick={() => setVersionsDrawerOpen(!versionsDrawerOpen)}
-          className={`flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-1.5 text-[12px] font-medium font-mono-num transition ${
+          className={`hidden md:flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-1.5 text-[12px] font-medium font-mono-num transition ${
             versionsDrawerOpen
               ? "bg-[#e7f2fc] text-[#257de0] ring-1 ring-[#257de0]/30"
               : "text-[#000000cc] hover:bg-black/5"
@@ -279,7 +327,7 @@ export function TopModeBar() {
           type="button"
           data-testid="pin-tool-btn"
           onClick={() => setActiveTool(activeTool === "pin_note" ? "select" : "pin_note")}
-          className={`relative flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition ${
+          className={`relative hidden md:flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition ${
             activeTool === "pin_note"
               ? "bg-[#2563eb]/15 text-[#1757ac] ring-1 ring-[#2563eb]/40"
               : "text-[#00000099] hover:bg-black/5"
@@ -305,7 +353,7 @@ export function TopModeBar() {
           <FileUp className="h-3.5 w-3.5" />
         </button>
 
-        {/* API Key pill — always visible, truncates smoothly on tighter widths */}
+        {/* API Key pill — always visible, icon-only on mobile, truncates smoothly on tighter desktop */}
         <button
           type="button"
           data-testid="workbench-api-key-btn"
@@ -322,7 +370,7 @@ export function TopModeBar() {
           ) : (
             <KeyRound className="h-3.5 w-3.5 shrink-0" />
           )}
-          <span className="max-w-[78px] @[960px]:max-w-[118px] @[1220px]:max-w-[150px] truncate">
+          <span className="hidden md:inline max-w-[78px] @[960px]:max-w-[118px] @[1220px]:max-w-[150px] truncate">
             {keyVerified ? byokShortLabel(byok) : "API Key"}
           </span>
         </button>
@@ -385,6 +433,32 @@ export function TopModeBar() {
                 data-testid="topbar-more-menu"
                 className="o3d-capsule absolute right-0 top-9 z-50 w-[196px] p-1.5 text-left"
               >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    setVersionsDrawerOpen(!versionsDrawerOpen);
+                  }}
+                  className="flex md:hidden w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px] font-medium text-[#000000dd] hover:bg-black/5"
+                >
+                  <span className="flex items-center gap-2">
+                    <History className="h-3.5 w-3.5 text-[#00000088]" />
+                    <span>Versions</span>
+                  </span>
+                  <span className="font-mono-num text-[11px] text-[#00000077]">v{activeVersion}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    setActiveTool(activeTool === "pin_note" ? "select" : "pin_note");
+                  }}
+                  className="flex md:hidden w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-medium text-[#000000dd] hover:bg-black/5"
+                >
+                  <MapPin className="h-3.5 w-3.5 text-[#00000088]" />
+                  <span>3D Pin-to-Edit</span>
+                </button>
+                <div className="my-1 border-t border-black/8 md:hidden" />
                 <button
                   type="button"
                   data-testid="more-import-btn"
