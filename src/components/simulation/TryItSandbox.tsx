@@ -330,12 +330,73 @@ export function TryItScene3D() {
           setTryItReadoutText(txt);
         }
       };
+      // Compute real mass-weighted center of mass, extents, and downsampled world surface hull
+      // for MuJoCo convex-hull collision (excluding reference context parts like desk/phone).
+      const partLookup = new Map(parts.map((p) => [p.partId, p]));
+      let minX = Infinity, minY = Infinity, minZ = Infinity;
+      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      let massSum = 0, comX = 0, comY = 0, comZ = 0;
+      const allWorldVerts: number[] = [];
+
+      for (const inst of instances) {
+        const p = partLookup.get(inst.partId);
+        if (!p || p.process === "reference") continue;
+        const m = inst.matrix16;
+        const pos = p.positions;
+        const vCount = Math.floor(pos.length / 3);
+        const stride = Math.max(1, Math.floor(vCount / 64));
+        let pCx = 0, pCy = 0, pCz = 0, pSamples = 0;
+        for (let v = 0; v < vCount; v += stride) {
+          const lx = pos[v * 3], ly = pos[v * 3 + 1], lz = pos[v * 3 + 2];
+          const wx = m[0] * lx + m[4] * ly + m[8] * lz + m[12];
+          const wy = m[1] * lx + m[5] * ly + m[9] * lz + m[13];
+          const wz = m[2] * lx + m[6] * ly + m[10] * lz + m[14];
+          if (wx < minX) minX = wx; if (wx > maxX) maxX = wx;
+          if (wy < minY) minY = wy; if (wy > maxY) maxY = wy;
+          if (wz < minZ) minZ = wz; if (wz > maxZ) maxZ = wz;
+          pCx += wx; pCy += wy; pCz += wz; pSamples++;
+          allWorldVerts.push(wx, wy, wz);
+        }
+        if (pSamples > 0) {
+          const wMass = Math.max(1, p.massGrams || 10);
+          massSum += wMass;
+          comX += (pCx / pSamples) * wMass;
+          comY += (pCy / pSamples) * wMass;
+          comZ += (pCz / pSamples) * wMass;
+        }
+      }
+
+      // Downsample deduplicated hull vertices to <= 120 points for fast MuJoCo QuickHull
+      const baseZ = Number.isFinite(minZ) ? minZ : 0;
+      const hullVerticesMm: number[] = [];
+      const seenVerts = new Set<string>();
+      const totalPts = Math.floor(allWorldVerts.length / 3);
+      const keepStep = Math.max(1, Math.floor(totalPts / 120));
+      for (let i = 0; i < totalPts; i += keepStep) {
+        const vx = allWorldVerts[i * 3], vy = allWorldVerts[i * 3 + 1], vz = allWorldVerts[i * 3 + 2] - baseZ;
+        const key = `${Math.round(vx * 2)},${Math.round(vy * 2)},${Math.round(vz * 2)}`;
+        if (!seenVerts.has(key)) {
+          seenVerts.add(key);
+          hullVerticesMm.push(vx, vy, vz);
+        }
+      }
+
+      const assemblyExtentsMm: [number, number, number] | undefined =
+        Number.isFinite(minX)
+          ? [Math.max(4, maxX - minX), Math.max(4, maxY - minY), Math.max(2, maxZ - minZ)]
+          : undefined;
+      const assemblyComMm: [number, number, number] | undefined =
+        massSum > 0 ? [comX / massSum, comY / massSum, comZ / massSum - baseZ] : undefined;
+
       w.postMessage({
         type: "init",
         assemblyId,
         sceneKind: sceneSpec.kind,
         massGrams: totalMassGrams || 180,
         sliderValue: tryItSliderValue,
+        assemblyExtentsMm,
+        assemblyComMm,
+        assemblyHullVerticesMm: hullVerticesMm.length >= 12 ? hullVerticesMm : undefined,
         bodies: GRABBABLE_BODIES.map((b) => ({
           id: b.id,
           originMm: b.originMm,
@@ -375,7 +436,7 @@ export function TryItScene3D() {
       w?.terminate();
       workerRef.current = null;
     };
-  }, [assemblyId, sceneSpec.kind, totalMassGrams, setTryItReadoutText, setTryItInteractMode, dynamicShadowMat]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [assemblyId, sceneSpec.kind, totalMassGrams, parts.length, setTryItReadoutText, setTryItInteractMode, dynamicShadowMat]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Window-level pointermove / pointerup listeners for rock-solid 3D grab, lift & throw
   useEffect(() => {

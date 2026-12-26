@@ -10,6 +10,12 @@ export interface MujocoBodyConfig {
   massGrams: number;
   friction: number;
   shape?: "box" | "cylinder";
+  /** Optional real world-space bounding extents `[sizeX, sizeY, sizeZ]` in mm. */
+  extentsMm?: [number, number, number];
+  /** Optional real mass-weighted center of mass `[cx, cy, cz]` in mm (relative to assembly origin). */
+  comMm?: [number, number, number];
+  /** Optional downsampled world-space surface vertices `[x0,y0,z0,...]` in mm for MuJoCo convex-hull collision. */
+  hullVerticesMm?: number[];
 }
 
 export interface MujocoModule {
@@ -86,32 +92,68 @@ function quatToEulerDeg(w: number, x: number, y: number, z: number): [number, nu
 
 export function buildMujocoDeskXml(modelName: string, bodyConfigs: MujocoBodyConfig[]): string {
   const safeName = modelName.replace(/[^a-zA-Z0-9_-]/g, "_");
+  const meshAssets: string[] = [];
+
   const bodyXml = bodyConfigs
     .map((b, idx) => {
       const rM = Math.max(0.01, b.radiusMm / 1000);
-      const halfHM = Math.max(0.008, b.heightMm / 2000);
+      const extX = Math.max(0.008, (b.extentsMm?.[0] ?? b.radiusMm * 1.44) / 1000);
+      const extY = Math.max(0.008, (b.extentsMm?.[1] ?? b.radiusMm * 1.44) / 1000);
+      const extZ = Math.max(0.004, (b.extentsMm?.[2] ?? b.heightMm) / 1000);
+      const halfHM = extZ * 0.5;
       const massKg = Math.max(0.01, b.massGrams / 1000);
       const cxM = b.originMm[0] / 1000;
       const cyM = b.originMm[1] / 1000;
       const czM = b.originMm[2] / 1000 + halfHM;
-      // Realistic solid box/cylinder diagonal inertia
-      const ixx = (massKg / 12) * (3 * rM * rM + (2 * halfHM) ** 2);
-      const izz = 0.5 * massKg * rM * rM;
-      const geomAttr =
-        b.shape === "box"
-          ? `type="box" size="${(rM * 0.72).toFixed(4)} ${(rM * 0.72).toFixed(4)} ${halfHM.toFixed(4)}"`
-          : `type="cylinder" size="${rM.toFixed(4)} ${halfHM.toFixed(4)}"`;
+
+      // Real rectangular-prism inertia tensor from actual extents (thin/tall objects tip realistically)
+      const ixx = Math.max(1e-6, (massKg / 12) * (extY * extY + extZ * extZ));
+      const iyy = Math.max(1e-6, (massKg / 12) * (extX * extX + extZ * extZ));
+      const izz = Math.max(1e-6, (massKg / 12) * (extX * extX + extY * extY));
+
+      // Mass-weighted center of mass in body-local coordinates (centered at restCenterM)
+      const comLocalX = b.comMm ? b.comMm[0] / 1000 - cxM : 0;
+      const comLocalY = b.comMm ? b.comMm[1] / 1000 - cyM : 0;
+      const comLocalZ = b.comMm ? b.comMm[2] / 1000 - czM : -halfHM * 0.12;
+
+      let geomAttr: string;
+      const hasValidHull =
+        b.hullVerticesMm &&
+        b.hullVerticesMm.length >= 12 &&
+        extX >= 0.003 &&
+        extY >= 0.003 &&
+        extZ >= 0.002;
+
+      if (hasValidHull && b.hullVerticesMm) {
+        const meshName = `hull_${idx}`;
+        const coords: string[] = [];
+        for (let k = 0; k + 2 < b.hullVerticesMm.length; k += 3) {
+          const vx = b.hullVerticesMm[k] / 1000 - cxM;
+          const vy = b.hullVerticesMm[k + 1] / 1000 - cyM;
+          const vz = b.hullVerticesMm[k + 2] / 1000 - czM;
+          coords.push(`${vx.toFixed(4)} ${vy.toFixed(4)} ${vz.toFixed(4)}`);
+        }
+        meshAssets.push(`    <mesh name="${meshName}" vertex="${coords.join(" ")}"/>`);
+        geomAttr = `type="mesh" mesh="${meshName}"`;
+      } else if (b.shape === "box") {
+        geomAttr = `type="box" size="${(extX * 0.5).toFixed(4)} ${(extY * 0.5).toFixed(4)} ${halfHM.toFixed(4)}"`;
+      } else {
+        geomAttr = `type="cylinder" size="${rM.toFixed(4)} ${halfHM.toFixed(4)}"`;
+      }
+
       const bName = `b_${idx}_${b.id.replace(/[^a-zA-Z0-9_]/g, "")}`;
       return `    <body name="${bName}" pos="${cxM.toFixed(4)} ${cyM.toFixed(4)} ${czM.toFixed(4)}">
       <freejoint name="j_${idx}"/>
-      <inertial pos="0 0 ${(-halfHM * 0.18).toFixed(4)}" mass="${massKg.toFixed(4)}" diaginertia="${Math.max(1e-6, ixx).toFixed(6)} ${Math.max(1e-6, ixx).toFixed(6)} ${Math.max(1e-6, izz).toFixed(6)}"/>
+      <inertial pos="${comLocalX.toFixed(4)} ${comLocalY.toFixed(4)} ${comLocalZ.toFixed(4)}" mass="${massKg.toFixed(4)}" diaginertia="${ixx.toFixed(6)} ${iyy.toFixed(6)} ${izz.toFixed(6)}"/>
       <geom name="g_${idx}" ${geomAttr} friction="${b.friction.toFixed(3)} 0.008 0.001" solref="0.012 0.75" solimp="0.9 0.95 0.001"/>
     </body>`;
     })
     .join("\n");
 
+  const assetSection = meshAssets.length > 0 ? `\n  <asset>\n${meshAssets.join("\n")}\n  </asset>` : "";
+
   return `<mujoco model="open3dbuilds_${safeName}">
-  <option timestep="0.004" gravity="0 0 -9.81" integrator="implicitfast"/>
+  <option timestep="0.004" gravity="0 0 -9.81" integrator="implicitfast"/>${assetSection}
   <worldbody>
     <geom name="oak_desk" type="plane" size="1 1 0.05" friction="0.48 0.008 0.001" solref="0.012 0.75"/>
     <geom name="wall_left" type="plane" pos="-0.44 0 0" zaxis="1 0 0" size="0.5 0.5 0.05"/>
@@ -139,7 +181,8 @@ export class MujocoWorld {
     this.data = new mj.MjData(this.model);
 
     configs.forEach((cfg, idx) => {
-      const halfHM = Math.max(0.008, cfg.heightMm / 2000);
+      const extZ = Math.max(0.004, (cfg.extentsMm?.[2] ?? cfg.heightMm) / 1000);
+      const halfHM = extZ * 0.5;
       this.slots.set(cfg.id, {
         config: cfg,
         qposAdr: idx * 7,

@@ -1,0 +1,374 @@
+// Shared grouping & profile-classification helpers for CustomAssemblySpec.
+// Used identically by the Manifold-3D preview runtime (dsl-runtime.ts) and the
+// OpenCASCADE analytic B-Rep STEP exporter (export-step-brep.ts) so preview solids,
+// 3MF print-bed parts, and exported STEP bodies always match 1:1.
+
+import type { CustomPrimitiveSpec, MaterialKind } from "@/workers/protocol";
+
+const NON_PRINTABLE_MATERIALS = new Set<MaterialKind>([
+  "aluminum",
+  "brass",
+  "ceramic",
+  "wood",
+  "rubber",
+  "acrylic",
+]);
+
+/**
+ * Tokens in a primitive's name/id that usually indicate a separate, detachable, or moving
+ * component (so auto-fusion will not weld a lid shut onto a box base when partGroup is omitted).
+ */
+const DETACHABLE_PART_RE =
+  /\b(lid|cover|cap|door|drawer|plug|stopper|slider|lever|gear|wheel|pin|screw|bolt|nut|weight|insert|clip|latch|hinge|knob|button|tray)\b/i;
+
+function makeTransformMatrix16(
+  tx: number,
+  ty: number,
+  tz: number,
+  rxDeg = 0,
+  ryDeg = 0,
+  rzDeg = 0,
+): Float32Array {
+  const rx = (rxDeg * Math.PI) / 180;
+  const ry = (ryDeg * Math.PI) / 180;
+  const rz = (rzDeg * Math.PI) / 180;
+  const cx = Math.cos(rx), sx = Math.sin(rx);
+  const cy = Math.cos(ry), sy = Math.sin(ry);
+  const cz = Math.cos(rz), sz = Math.sin(rz);
+
+  const m = new Float32Array(16);
+  m[0] = cy * cz;
+  m[1] = cz * sx * sy + cx * sz;
+  m[2] = -cx * cz * sy + sx * sz;
+  m[3] = 0;
+
+  m[4] = -cy * sz;
+  m[5] = cx * cz - sx * sy * sz;
+  m[6] = cz * sx + cx * sy * sz;
+  m[7] = 0;
+
+  m[8] = sy;
+  m[9] = -cy * sx;
+  m[10] = cx * cy;
+  m[11] = 0;
+
+  m[12] = tx;
+  m[13] = ty;
+  m[14] = tz;
+  m[15] = 1;
+  return m;
+}
+
+/** Computes a conservative world AABB for a centered primitive with rotation & translation. */
+export function estimatePrimWorldBBox(
+  prim: CustomPrimitiveSpec,
+  scaleFactor: number,
+): [number, number, number, number, number, number] {
+  let minLx = -Math.max(0.5, (prim.size[0] || 20) * scaleFactor) * 0.5;
+  let maxLx = -minLx;
+  let minLy = -Math.max(0.5, (prim.size[1] || 20) * scaleFactor) * 0.5;
+  let maxLy = -minLy;
+  let minLz = -Math.max(0.5, (prim.size[2] || 20) * scaleFactor) * 0.5;
+  let maxLz = -minLz;
+
+  if (prim.kind === "cone") {
+    const r = Math.max(maxLx, maxLy);
+    minLx = minLy = -r;
+    maxLx = maxLy = r;
+  } else if (prim.kind === "extrude_polygon" && prim.profile2d && prim.profile2d.length >= 3) {
+    minLx = Math.min(...prim.profile2d.map((p) => p[0] * scaleFactor));
+    maxLx = Math.max(...prim.profile2d.map((p) => p[0] * scaleFactor));
+    minLy = Math.min(...prim.profile2d.map((p) => p[1] * scaleFactor));
+    maxLy = Math.max(...prim.profile2d.map((p) => p[1] * scaleFactor));
+  } else if (prim.kind === "revolve_profile" && prim.profile2d && prim.profile2d.length >= 2) {
+    const maxR = Math.max(...prim.profile2d.map((p) => Math.abs(p[0]) * scaleFactor));
+    const zs = prim.profile2d.map((p) => p[1] * scaleFactor);
+    const halfH = Math.max(0.5, (Math.max(...zs) - Math.min(...zs)) * 0.5);
+    minLx = minLy = -maxR;
+    maxLx = maxLy = maxR;
+    minLz = -halfH;
+    maxLz = halfH;
+  }
+
+  const [px, py, pz] = prim.position;
+  const [rx, ry, rz] = prim.rotationDeg ?? [0, 0, 0];
+  const m = makeTransformMatrix16(px * scaleFactor, py * scaleFactor, pz * scaleFactor, rx, ry, rz);
+
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (const x of [minLx, maxLx]) {
+    for (const y of [minLy, maxLy]) {
+      for (const z of [minLz, maxLz]) {
+        const wx = m[0] * x + m[4] * y + m[8] * z + m[12];
+        const wy = m[1] * x + m[5] * y + m[9] * z + m[13];
+        const wz = m[2] * x + m[6] * y + m[10] * z + m[14];
+        if (wx < minX) minX = wx;
+        if (wy < minY) minY = wy;
+        if (wz < minZ) minZ = wz;
+        if (wx > maxX) maxX = wx;
+        if (wy > maxY) maxY = wy;
+        if (wz > maxZ) maxZ = wz;
+      }
+    }
+  }
+  return [minX, minY, minZ, maxX, maxY, maxZ];
+}
+
+export function bboxesOverlap(
+  a: [number, number, number, number, number, number],
+  b: [number, number, number, number, number, number],
+  pad = 0.05,
+): boolean {
+  return (
+    a[0] <= b[3] + pad &&
+    a[3] >= b[0] - pad &&
+    a[1] <= b[4] + pad &&
+    a[4] >= b[1] - pad &&
+    a[2] <= b[5] + pad &&
+    a[5] >= b[2] - pad
+  );
+}
+
+export function unionBBoxes(
+  boxes: Array<[number, number, number, number, number, number]>,
+): [number, number, number, number, number, number] {
+  let x0 = Infinity, y0 = Infinity, z0 = Infinity;
+  let x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+  for (const b of boxes) {
+    if (b[0] < x0) x0 = b[0];
+    if (b[1] < y0) y0 = b[1];
+    if (b[2] < z0) z0 = b[2];
+    if (b[3] > x1) x1 = b[3];
+    if (b[4] > y1) y1 = b[4];
+    if (b[5] > z1) z1 = b[5];
+  }
+  return [x0, y0, z0, x1, y1, z1];
+}
+
+export interface GroupedAdditivePart {
+  groupId: string;
+  name: string;
+  partGroup?: string;
+  colorHex: string;
+  material: MaterialKind;
+  primitives: CustomPrimitiveSpec[];
+  primitiveIds: Set<string>;
+  bbox: [number, number, number, number, number, number];
+}
+
+function normGroup(g?: string): string {
+  return (g ?? "").trim().toLowerCase();
+}
+
+function detachableTag(prim: CustomPrimitiveSpec): string | null {
+  const m = `${prim.id} ${prim.name}`.match(DETACHABLE_PART_RE);
+  return m ? m[1].toLowerCase() : null;
+}
+
+/**
+ * Groups `"add"` primitives that belong to the same monolithic 3D-printed body so they are
+ * boolean-unioned into ONE single solid before cutouts, 3MF bed nesting, overlap checks, and
+ * STEP export.
+ *
+ * 1. Primitives sharing an explicit `partGroup` are always fused together.
+ * 2. When `partGroup` is omitted, touching/overlapping printable primitives of the same
+ *    material & color are auto-fused unless one is explicitly named as a separate detachable
+ *    part (e.g. a lid, cover, cap, drawer, or hardware insert).
+ */
+export function groupAdditivePrimitives(
+  addPrims: CustomPrimitiveSpec[],
+  scaleFactor: number,
+): GroupedAdditivePart[] {
+  const n = addPrims.length;
+  if (n === 0) return [];
+
+  const bboxes = addPrims.map((p) => estimatePrimWorldBBox(p, scaleFactor));
+  const parent = new Int32Array(n);
+  for (let i = 0; i < n; i++) parent[i] = i;
+  const find = (x: number): number => {
+    let r = x;
+    while (parent[r] !== r) r = parent[r];
+    let c = x;
+    while (c !== r) {
+      const next = parent[c];
+      parent[c] = r;
+      c = next;
+    }
+    return r;
+  };
+  const union = (a: number, b: number) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+
+  for (let i = 0; i < n; i++) {
+    const pi = addPrims[i];
+    const gi = normGroup(pi.partGroup);
+    const mi: MaterialKind = pi.material ?? "pla";
+    const ci = (pi.colorHex || "#c4694b").trim().toLowerCase();
+    const di = detachableTag(pi);
+
+    for (let j = i + 1; j < n; j++) {
+      const pj = addPrims[j];
+      const gj = normGroup(pj.partGroup);
+
+      // Rule 1: Explicit partGroup
+      if (gi && gj) {
+        if (gi === gj) union(i, j);
+        continue;
+      }
+      // If one explicitly declared a partGroup and the other didn't, only merge if neither
+      // clashes in material/color/detachable role and they physically touch.
+      const mj: MaterialKind = pj.material ?? "pla";
+      if (mi !== mj) continue;
+      if (NON_PRINTABLE_MATERIALS.has(mi)) continue;
+
+      const cj = (pj.colorHex || "#c4694b").trim().toLowerCase();
+      if (ci !== cj) continue;
+
+      const dj = detachableTag(pj);
+      if (di !== dj) continue;
+
+      // Require physical contact or overlap (0.2 mm weld tolerance for flush-mating bosses/flanges)
+      if (bboxesOverlap(bboxes[i], bboxes[j], 0.2)) {
+        union(i, j);
+      }
+    }
+  }
+
+  // Preserve original primitive declaration order for deterministic part lists
+  const buckets = new Map<number, number[]>();
+  for (let i = 0; i < n; i++) {
+    const root = find(i);
+    let arr = buckets.get(root);
+    if (!arr) {
+      arr = [];
+      buckets.set(root, arr);
+    }
+    arr.push(i);
+  }
+
+  const groups: GroupedAdditivePart[] = [];
+  for (const idxs of buckets.values()) {
+    const prims = idxs.map((i) => addPrims[i]);
+    const explicitGroup = prims.find((p) => normGroup(p.partGroup))?.partGroup?.trim();
+    // Pick the largest-volume-bbox primitive as the representative name if no explicit partGroup
+    let primary = prims[0];
+    let bestVol = -1;
+    for (const i of idxs) {
+      const b = bboxes[i];
+      const v = Math.max(0, b[3] - b[0]) * Math.max(0, b[4] - b[1]) * Math.max(0, b[5] - b[2]);
+      if (v > bestVol) {
+        bestVol = v;
+        primary = addPrims[i];
+      }
+    }
+    const groupId = explicitGroup
+      ? explicitGroup.replace(/[^a-zA-Z0-9_-]+/g, "_")
+      : primary.id;
+    const prettyGroupName = explicitGroup
+      ? explicitGroup
+          .replace(/[_-]+/g, " ")
+          .replace(/\b\w/g, (c) => c.toUpperCase())
+      : primary.name;
+
+    groups.push({
+      groupId,
+      name: prims.length > 1 && explicitGroup ? prettyGroupName : primary.name,
+      partGroup: explicitGroup,
+      colorHex: primary.colorHex || "#c4694b",
+      material: primary.material ?? "pla",
+      primitives: prims,
+      primitiveIds: new Set(prims.map((p) => p.id)),
+      bbox: unionBBoxes(idxs.map((i) => bboxes[i])),
+    });
+  }
+
+  return groups;
+}
+
+export interface ClassifiedRevolveProfile {
+  /**
+   * - `closed_off_axis`: hollow cross-section polygon in the r > 0 half-plane (close directly, never connect to r=0)
+   * - `closed_on_axis`: hollow or solid polygon whose start and end already touch r=0 (close along axis)
+   * - `open_solid`: monotonic open silhouette from bottom to top (cap to r=0 at start & end)
+   */
+  mode: "closed_off_axis" | "closed_on_axis" | "open_solid";
+  /** Centered (r, z) points in mm (midZ = 0). */
+  points: Array<[number, number]>;
+}
+
+/**
+ * Classifies a 2D `[radius, z]` revolve profile so hollow walls (vases, cups, rings) stay
+ * genuinely hollow in both the live Manifold mesh and OpenCASCADE analytic B-Rep STEP.
+ */
+export function classifyRevolveProfile(
+  rawProfile: Array<[number, number]>,
+  scaleFactor: number,
+): ClassifiedRevolveProfile | null {
+  const scaled: Array<[number, number]> = [];
+  for (const [r, z] of rawProfile) {
+    const pt: [number, number] = [Math.max(0, r * scaleFactor), z * scaleFactor];
+    if (
+      scaled.length === 0 ||
+      Math.hypot(pt[0] - scaled[scaled.length - 1][0], pt[1] - scaled[scaled.length - 1][1]) > 1e-4
+    ) {
+      scaled.push(pt);
+    }
+  }
+  if (scaled.length < 2) return null;
+
+  const minZ = Math.min(...scaled.map((p) => p[1]));
+  const maxZ = Math.max(...scaled.map((p) => p[1]));
+  const midZ = (minZ + maxZ) * 0.5;
+  const pts: Array<[number, number]> = scaled.map(([r, z]) => [r, z - midZ]);
+
+  const first = pts[0];
+  const last = pts[pts.length - 1];
+  const endpointsClose = Math.hypot(first[0] - last[0], first[1] - last[1]) <= 0.5;
+  if (endpointsClose && pts.length > 3) {
+    pts.pop();
+  }
+  const endPt = pts[pts.length - 1];
+
+  const startsOnAxis = first[0] <= 0.25;
+  const endsOnAxis = endPt[0] <= 0.25;
+
+  // Detect Z reversal (e.g. outer wall going up, inner wall coming back down)
+  let sawUp = false;
+  let sawDown = false;
+  for (let i = 1; i < pts.length; i++) {
+    const dz = pts[i][1] - pts[i - 1][1];
+    if (dz > 0.5) sawUp = true;
+    if (dz < -0.5) sawDown = true;
+  }
+  const hasZReversal = sawUp && sawDown;
+
+  // Case 1: Both endpoints lie on the Z axis (e.g. hollow cup with solid bottom touching r=0)
+  if (startsOnAxis && endsOnAxis && pts.length >= 3) {
+    const snapped = pts.map(([r, z], idx): [number, number] => [
+      idx === 0 || idx === pts.length - 1 ? 0 : Math.max(0.05, r),
+      z,
+    ]);
+    return { mode: "closed_on_axis", points: snapped };
+  }
+
+  // Case 2: Self-closed or folding wall loop whose endpoints stay off-axis (hollow vase/ring)
+  if (pts.length >= 3 && !startsOnAxis && !endsOnAxis && (endpointsClose || hasZReversal)) {
+    const clamped = pts.map(([r, z]): [number, number] => [Math.max(0.1, r), z]);
+    return { mode: "closed_off_axis", points: clamped };
+  }
+
+  // Case 3: Folding loop where exactly ONE endpoint touches the axis (e.g. starts at outer base, ends at inner floor center)
+  if (pts.length >= 3 && hasZReversal && (startsOnAxis !== endsOnAxis)) {
+    const out: Array<[number, number]> = pts.map(([r, z]): [number, number] => [r <= 0.25 ? 0 : r, z]);
+    if (!startsOnAxis) out.unshift([0, out[0][1]]);
+    if (!endsOnAxis) out.push([0, out[out.length - 1][1]]);
+    return { mode: "closed_on_axis", points: out };
+  }
+
+  // Case 4: Monotonic open silhouette (solid knob, boss, tapered cylinder)
+  const clamped = pts.map(([r, z]): [number, number] => [Math.max(0.05, r), z]);
+  return { mode: "open_solid", points: clamped };
+}

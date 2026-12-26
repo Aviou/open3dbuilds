@@ -87,10 +87,16 @@ export const CustomPrimitiveSchema = z.object({
     .describe(
       "Use 'add' (default) for solid material, 'subtract' for CSG cavities/holes, and 'intersect' for CSG intersection via Manifold-3D & OpenCASCADE.",
     ),
+  partGroup: z
+    .string()
+    .optional()
+    .describe(
+      "Shared group name (e.g. 'bracket_body', 'case_base', 'case_lid') for 'add' primitives that belong to the SAME single monolithic 3D-printed part so they are boolean-unioned into one solid before cutouts and 3MF export.",
+    ),
   targetIds: z
     .array(z.string())
     .optional()
-    .describe("Optional list of 'add' primitive ids to cut/intersect with this primitive. Omit to apply to all overlapping 'add' primitives."),
+    .describe("Optional list of 'add' primitive ids or partGroup names to cut/intersect with this primitive. Omit to apply to all overlapping 'add' solids."),
   position: z
     .tuple([z.number(), z.number(), z.number()])
     .describe("3D geometric CENTER [cx, cy, cz] of the primitive in millimetres (Z-up). A part of height sz resting flat on Z=0 has cz = sz / 2."),

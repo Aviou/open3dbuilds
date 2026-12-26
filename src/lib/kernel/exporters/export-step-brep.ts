@@ -4,6 +4,7 @@
 // STEP files import into Fusion 360, SolidWorks, and FreeCAD as true analytic solids.
 
 import type { CustomAssemblySpec, CustomPrimitiveSpec } from "@/workers/protocol";
+import { classifyRevolveProfile, groupAdditivePrimitives } from "@/lib/kernel/custom-grouping";
 
 // Minimal structural typing for Replicad so this module stays decoupled from global OC state
 // and can be called from both the CAD kernel Web Worker and automated Node tests.
@@ -45,6 +46,7 @@ interface ReplicadShape {
   cut(other: ReplicadShape): ReplicadShape;
   fuse(other: ReplicadShape): ReplicadShape;
   intersect(other: ReplicadShape): ReplicadShape;
+  mesh?(opts?: { tolerance?: number; angularTolerance?: number }): { vertices: number[]; triangles: number[] };
   delete?(): void;
 }
 
@@ -74,6 +76,29 @@ function drawClosedPolygon(replicad: ReplicadLike, rawPts: Array<[number, number
     pen = pen.lineTo(pts[i]);
   }
   return pen.close();
+}
+
+function measureShapeVolumeMm3(shape: ReplicadShape): number | null {
+  if (typeof shape.mesh !== "function") return null;
+  try {
+    const m = shape.mesh({ tolerance: 0.4, angularTolerance: 25 });
+    let vol6 = 0;
+    for (let t = 0; t < m.triangles.length; t += 3) {
+      const i0 = m.triangles[t] * 3;
+      const i1 = m.triangles[t + 1] * 3;
+      const i2 = m.triangles[t + 2] * 3;
+      const x0 = m.vertices[i0], y0 = m.vertices[i0 + 1], z0 = m.vertices[i0 + 2];
+      const x1 = m.vertices[i1], y1 = m.vertices[i1 + 1], z1 = m.vertices[i1 + 2];
+      const x2 = m.vertices[i2], y2 = m.vertices[i2 + 1], z2 = m.vertices[i2 + 2];
+      vol6 +=
+        x0 * (y1 * z2 - y2 * z1) +
+        y0 * (z1 * x2 - z2 * x1) +
+        z0 * (x1 * y2 - x2 * y1);
+    }
+    return vol6 / 6;
+  } catch {
+    return null;
+  }
 }
 
 function buildReplicadPrimitive(
@@ -119,11 +144,6 @@ function buildReplicadPrimitive(
     const outerR = Math.max(1.2, sx * 0.5);
     const tubeR = Math.max(0.4, Math.min(sz * 0.5, outerR * 0.45));
     const majorR = Math.max(tubeR + 0.4, outerR - tubeR);
-    shape = replicad
-      .drawCircle(tubeR)
-      .sketchOnPlane("XZ")
-      .revolve([0, 0, 1]);
-    // Approximate torus centered at majorR via offset circle profile
     const pts: Array<[number, number]> = [];
     for (let k = 0; k < 24; k++) {
       const a = (k / 24) * Math.PI * 2;
@@ -148,17 +168,25 @@ function buildReplicadPrimitive(
       }
     }
   } else if (prim.kind === "revolve_profile" && prim.profile2d && prim.profile2d.length >= 2) {
-    const pts = prim.profile2d
-      .map(([r, z]) => [Math.max(0.05, r * scaleFactor), z * scaleFactor] as [number, number]);
-    const minZ = Math.min(...pts.map((p) => p[1]));
-    const maxZ = Math.max(...pts.map((p) => p[1]));
-    const midZ = (minZ + maxZ) * 0.5;
-    let pen = replicad.draw([0, pts[0][1] - midZ]);
-    for (const [r, z] of pts) {
-      pen = pen.lineTo([r, z - midZ]);
+    const classified = classifyRevolveProfile(prim.profile2d, scaleFactor);
+    if (!classified) return null;
+    const pts = classified.points;
+    if (classified.mode === "closed_off_axis" || classified.mode === "closed_on_axis") {
+      // Close the hollow or on-axis cross-section directly without connecting off-axis endpoints to r=0
+      const drawing = drawClosedPolygon(replicad, pts);
+      if (!drawing) return null;
+      shape = drawing.sketchOnPlane("XZ").revolve([0, 0, 1]);
+    } else {
+      // Monotonic open silhouette: cap to Z-axis at start and end to form a solid of revolution
+      const closedPts: Array<[number, number]> = [
+        [0, pts[0][1]],
+        ...pts,
+        [0, pts[pts.length - 1][1]],
+      ];
+      const drawing = drawClosedPolygon(replicad, closedPts);
+      if (!drawing) return null;
+      shape = drawing.sketchOnPlane("XZ").revolve([0, 0, 1]);
     }
-    pen = pen.lineTo([0, pts[pts.length - 1][1] - midZ]);
-    shape = pen.close().sketchOnPlane("XZ").revolve([0, 0, 1]);
   } else if (prim.kind === "rounded_box" && !isBooleanTool) {
     const r = Math.min(prim.bevel ?? 3, sx * 0.35, sy * 0.35);
     shape =
@@ -187,17 +215,23 @@ function buildReplicadPrimitive(
 /**
  * Exports a CustomAssemblySpec directly via OpenCASCADE (Replicad) as an analytic B-Rep STEP
  * file containing true analytical surfaces (`CYLINDRICAL_SURFACE`, `CONICAL_SURFACE`, `PLANE`,
- * `SPHERICAL_SURFACE`) and exact B-Rep boolean operations (`cut`, `intersect`).
+ * `SPHERICAL_SURFACE`), monolithic fused bodies, and exact B-Rep booleans (`cut`, `intersect`).
+ *
+ * When `expectedVolumeMm3` is supplied, validates total B-Rep volume against the preview
+ * assembly (failing cleanly if it diverges by > 12% so callers fall back to watertight faceted STEP).
  */
 export async function exportCustomSpecToAnalyticStep(
   replicad: ReplicadLike,
   spec: CustomAssemblySpec,
   params: Record<string, number>,
-): Promise<{ bytes: Uint8Array; solidCount: number }> {
+  expectedVolumeMm3?: number,
+): Promise<{ bytes: Uint8Array; solidCount: number; volumeMm3?: number }> {
   const scaleFactor = params.scale ?? 1.0;
 
   const addPrims = spec.primitives.filter((p) => !p.operation || p.operation === "add");
   const boolPrims = spec.primitives.filter((p) => p.operation === "subtract" || p.operation === "intersect");
+
+  const groups = groupAdditivePrimitives(addPrims, scaleFactor);
 
   const toolShapes = boolPrims.map((bp) => ({
     prim: bp,
@@ -205,15 +239,39 @@ export async function exportCustomSpecToAnalyticStep(
   }));
 
   const exportConfigs: Array<{ shape: ReplicadShape; name: string; color?: string }> = [];
+  let measuredTotalVolMm3 = 0;
+  let allVolumesMeasured = true;
 
-  for (const prim of addPrims) {
-    let solid = buildReplicadPrimitive(replicad, prim, scaleFactor, false);
+  for (const group of groups) {
+    let solid: ReplicadShape | null = null;
+    for (const prim of group.primitives) {
+      const partShape = buildReplicadPrimitive(replicad, prim, scaleFactor, false);
+      if (!partShape) continue;
+      if (!solid) {
+        solid = partShape;
+      } else {
+        try {
+          solid = solid.fuse(partShape);
+        } catch {
+          // If OCCT fuse fails on a degenerate tangency, fail analytic export so caller falls back cleanly
+          throw new Error(`OpenCASCADE fuse failed on part group "${group.name}".`);
+        }
+      }
+    }
     if (!solid) continue;
 
     for (const tool of toolShapes) {
       if (!tool.shape) continue;
       const targets = tool.prim.targetIds;
-      if (targets && targets.length > 0 && !targets.includes(prim.id)) continue;
+      if (targets && targets.length > 0) {
+        const matches = targets.some(
+          (t) =>
+            group.primitiveIds.has(t) ||
+            t === group.groupId ||
+            (group.partGroup && t.trim().toLowerCase() === group.partGroup.trim().toLowerCase()),
+        );
+        if (!matches) continue;
+      }
       try {
         solid = tool.prim.operation === "intersect" ? solid.intersect(tool.shape) : solid.cut(tool.shape);
       } catch {
@@ -221,10 +279,20 @@ export async function exportCustomSpecToAnalyticStep(
       }
     }
 
+    const vol = measureShapeVolumeMm3(solid);
+    if (vol !== null) {
+      if (vol <= 0.1) {
+        throw new Error(`Analytic B-Rep solid "${group.name}" produced invalid volume (${vol.toFixed(1)} mm³).`);
+      }
+      measuredTotalVolMm3 += vol;
+    } else {
+      allVolumesMeasured = false;
+    }
+
     exportConfigs.push({
       shape: solid,
-      name: prim.name || prim.id,
-      color: prim.colorHex,
+      name: group.name,
+      color: group.colorHex,
     });
   }
 
@@ -232,7 +300,21 @@ export async function exportCustomSpecToAnalyticStep(
     throw new Error("No valid B-Rep solids could be generated for analytic STEP export.");
   }
 
+  // Volume parity guard: never silently export a filled-in or mis-booleaned STEP file
+  if (allVolumesMeasured && expectedVolumeMm3 && expectedVolumeMm3 > 10) {
+    const relErr = Math.abs(measuredTotalVolMm3 - expectedVolumeMm3) / expectedVolumeMm3;
+    if (relErr > 0.12) {
+      throw new Error(
+        `Analytic B-Rep volume (${(measuredTotalVolMm3 / 1000).toFixed(1)} cm³) diverged ${(relErr * 100).toFixed(0)}% from preview (${(expectedVolumeMm3 / 1000).toFixed(1)} cm³).`,
+      );
+    }
+  }
+
   const blob = replicad.exportSTEP(exportConfigs, { unit: "MM" });
   const bytes = new Uint8Array(await blob.arrayBuffer());
-  return { bytes, solidCount: exportConfigs.length };
+  return {
+    bytes,
+    solidCount: exportConfigs.length,
+    volumeMm3: allVolumesMeasured ? measuredTotalVolMm3 : undefined,
+  };
 }

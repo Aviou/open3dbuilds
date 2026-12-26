@@ -439,6 +439,7 @@ function useReferenceGlassMaterial(clippingPlanes: THREE.Plane[]): THREE.MeshPhy
  */
 function InterferenceVolumes() {
   const hits = useWorkbenchStore((s) => s.overlapHits);
+  const showOverlay = useWorkbenchStore((s) => s.showInterferenceOverlay);
   const matRef = useRef<THREE.MeshBasicMaterial>(null);
 
   const material = useMemo(
@@ -446,7 +447,7 @@ function InterferenceVolumes() {
       new THREE.MeshBasicMaterial({
         color: new THREE.Color("#dc2626"),
         transparent: true,
-        opacity: 0.34,
+        opacity: 0.24,
         depthWrite: false,
         side: THREE.DoubleSide,
       }),
@@ -456,10 +457,10 @@ function InterferenceVolumes() {
 
   useFrame((state) => {
     if (!matRef.current) return;
-    matRef.current.opacity = 0.2 + 0.22 * (0.5 + 0.5 * Math.sin(state.clock.elapsedTime * 3.4));
+    matRef.current.opacity = 0.16 + 0.16 * (0.5 + 0.5 * Math.sin(state.clock.elapsedTime * 3.4));
   });
 
-  if (hits.length === 0) return null;
+  if (!showOverlay || hits.length === 0) return null;
 
   return (
     <group>

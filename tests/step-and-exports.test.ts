@@ -6,8 +6,10 @@ import { describe, it, before } from "node:test";
 import { unzipSync } from "fflate";
 import {
   buildPhoneStandAssembly,
+  buildDeskFigurineAssembly,
   buildHeadphoneClampAssembly,
   buildPlanetaryGearAssembly,
+  buildCustomAssembly,
   computeOverallBBox,
   type ManifoldApi,
 } from "@/lib/kernel/dsl-runtime";
@@ -19,8 +21,32 @@ import { SHOWCASE_ASSEMBLIES } from "@/lib/kernel/showcase-assemblies";
 import type { CustomAssemblySpec } from "@/workers/protocol";
 
 let mApi: ManifoldApi;
-let replicad: ReplicadLike & { importSTEP: (blob: Blob) => Promise<{ wrapped: unknown; mesh: (o: { tolerance: number; angularTolerance: number }) => { triangles: number[] } }> };
+let replicad: ReplicadLike & {
+  importSTEP: (
+    blob: Blob,
+  ) => Promise<{
+    wrapped: unknown;
+    mesh: (o: { tolerance: number; angularTolerance: number }) => { vertices: number[]; triangles: number[] };
+  }>;
+};
 let ocAny: Record<string, unknown>;
+
+function meshVolumeMm3(m: { vertices: number[]; triangles: number[] }): number {
+  let vol6 = 0;
+  for (let t = 0; t < m.triangles.length; t += 3) {
+    const i0 = m.triangles[t] * 3;
+    const i1 = m.triangles[t + 1] * 3;
+    const i2 = m.triangles[t + 2] * 3;
+    const x0 = m.vertices[i0], y0 = m.vertices[i0 + 1], z0 = m.vertices[i0 + 2];
+    const x1 = m.vertices[i1], y1 = m.vertices[i1 + 1], z1 = m.vertices[i1 + 2];
+    const x2 = m.vertices[i2], y2 = m.vertices[i2 + 1], z2 = m.vertices[i2 + 2];
+    vol6 +=
+      x0 * (y1 * z2 - y2 * z1) +
+      y0 * (z1 * x2 - z2 * x1) +
+      z0 * (x1 * y2 - x2 * y1);
+  }
+  return vol6 / 6;
+}
 
 function countOcctSolids(shape: { wrapped: unknown }): number {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -96,29 +122,94 @@ describe("STEP B-Rep & Faceted Exporters (verified in OpenCASCADE)", () => {
     assert.equal(countOcctSolids(reimported), 2);
   });
 
-  it("exports full-resolution watertight faceted STEP with zero dropped faces", async () => {
-    const psParams: Record<string, number> = {};
-    for (const d of SHOWCASE_ASSEMBLIES["phone-stand"].defaultParams) psParams[d.key] = d.value;
-    const ps = buildPhoneStandAssembly(psParams, {}, "standard", mApi);
-    const psMap = new Map(ps.parts.map((p) => [p.partId, p]));
-    const psInsts = ps.instances.filter((i) => (psMap.get(i.partId)?.process ?? "print") === "print");
-    const psTris = psInsts.reduce((acc, i) => acc + (psMap.get(i.partId)?.indices.length ?? 0) / 3, 0);
-    const psStep = buildStepAp242("phone-stand", ps.parts, psInsts);
-    const psText = new TextDecoder().decode(psStep);
-    assert.equal((psText.match(/=ADVANCED_FACE\(/g) ?? []).length, psTris);
-    const importedPs = await replicad.importSTEP(new Blob([psStep.slice()], { type: "application/step" }));
-    assert.ok(countOcctSolids(importedPs) >= 6);
+  it("keeps revolved hollow vases hollow in both Manifold preview and OpenCASCADE B-Rep STEP, with volume guard", async () => {
+    const hollowVase: CustomAssemblySpec = {
+      id: "hollow-vase",
+      title: "Hollow Revolved Vase",
+      description: "Closed off-axis wall cross-section revolved 360 degrees",
+      primitives: [
+        {
+          id: "vase_wall",
+          name: "Vase Wall",
+          kind: "revolve_profile",
+          operation: "add",
+          position: [0, 0, 55],
+          size: [70, 70, 110],
+          profile2d: [
+            [24, 0],
+            [35, 50],
+            [28, 110],
+            [25, 110],
+            [31, 50],
+            [21, 4],
+            [21, 0],
+          ],
+          colorHex: "#c4694b",
+        },
+      ],
+    };
 
-    // Planetary gear has > 38k triangles — verify zero triangle decimation!
+    const preview = buildCustomAssembly(hollowVase, { scale: 1 }, {}, "standard", mApi);
+    const previewVolMm3 = preview.parts[0].volumeMm3;
+    // Hollow wall is ~73 cm³ (NOT solid filled ~230+ cm³)
+    assert.ok(previewVolMm3 > 60_000 && previewVolMm3 < 85_000, `Expected hollow preview vol ~73 cm³, got ${previewVolMm3}`);
+
+    const { bytes, volumeMm3 } = await exportCustomSpecToAnalyticStep(
+      replicad,
+      hollowVase,
+      { scale: 1 },
+      previewVolMm3,
+    );
+    assert.ok(volumeMm3 && Math.abs(volumeMm3 - previewVolMm3) / previewVolMm3 < 0.04);
+
+    const reimported = await replicad.importSTEP(new Blob([bytes.slice()], { type: "application/step" }));
+    const occtVol = meshVolumeMm3(reimported.mesh({ tolerance: 0.25, angularTolerance: 20 }));
+    assert.ok(
+      Math.abs(occtVol - previewVolMm3) / previewVolMm3 < 0.04,
+      `Re-imported vase STEP vol ${(occtVol / 1000).toFixed(1)} cm³ drifted from preview ${(previewVolMm3 / 1000).toFixed(1)} cm³`,
+    );
+
+    // Volume parity guard must reject wildly mismatched expected volumes so caller falls back cleanly
+    await assert.rejects(
+      () => exportCustomSpecToAnalyticStep(replicad, hollowVase, { scale: 1 }, previewVolMm3 * 3),
+      /diverged/i,
+    );
+  });
+
+  it("exports connected-shell coplanar-merged AP242 STEP with exact OCCT volume parity across showcases", async () => {
+    const showcases = [
+      { id: "phone-stand" as const, build: (p: Record<string, number>) => buildPhoneStandAssembly(p, {}, "standard", mApi) },
+      { id: "headphone-clamp" as const, build: (p: Record<string, number>) => buildHeadphoneClampAssembly(p, {}, "standard") },
+      { id: "desk-figurine" as const, build: (p: Record<string, number>) => buildDeskFigurineAssembly(p, {}, "standard") },
+    ];
+
+    for (const { id, build } of showcases) {
+      const params: Record<string, number> = {};
+      for (const d of SHOWCASE_ASSEMBLIES[id].defaultParams) params[d.key] = d.value;
+      const built = build(params);
+      const pMap = new Map(built.parts.map((p) => [p.partId, p]));
+      const insts = built.instances.filter((i) => (pMap.get(i.partId)?.process ?? "print") !== "reference");
+      const stlVolMm3 = insts.reduce((acc, i) => acc + (pMap.get(i.partId)?.volumeMm3 ?? 0), 0);
+
+      const stepBytes = buildStepAp242(id, built.parts, insts);
+      const imported = await replicad.importSTEP(new Blob([stepBytes.slice()], { type: "application/step" }));
+      const occtVolMm3 = meshVolumeMm3(imported.mesh({ tolerance: 0.25, angularTolerance: 30 }));
+      const diffPct = (Math.abs(occtVolMm3 - stlVolMm3) / stlVolMm3) * 100;
+      assert.ok(
+        diffPct < 0.5,
+        `${id} STEP vol ${(occtVolMm3 / 1000).toFixed(2)} cm³ vs STL ${(stlVolMm3 / 1000).toFixed(2)} cm³ (${diffPct.toFixed(2)}% diff)`,
+      );
+      assert.ok(countOcctSolids(imported) >= insts.length);
+    }
+
+    // Planetary gear STEP drops from 28.9 MB to < 16 MB via coplanar face merging while preserving all shells
     const pgParams: Record<string, number> = {};
     for (const d of SHOWCASE_ASSEMBLIES["planetary-gear"].defaultParams) pgParams[d.key] = d.value;
     const pg = buildPlanetaryGearAssembly(pgParams, {}, "standard");
-    const pgMap = new Map(pg.parts.map((p) => [p.partId, p]));
-    const pgTris = pg.instances.reduce((acc, i) => acc + (pgMap.get(i.partId)?.indices.length ?? 0) / 3, 0);
-    assert.ok(pgTris > 30_000);
     const pgStep = buildStepAp242("planetary-gear", pg.parts, pg.instances);
+    assert.ok(pgStep.byteLength < 16 * 1024 * 1024, `Planetary gear STEP too large: ${(pgStep.byteLength / 1048576).toFixed(2)} MB`);
     const pgText = new TextDecoder().decode(pgStep);
-    assert.equal((pgText.match(/=ADVANCED_FACE\(/g) ?? []).length, pgTris);
+    assert.ok((pgText.match(/=MANIFOLD_SOLID_BREP\(/g) ?? []).length >= 7);
   });
 });
 

@@ -227,6 +227,8 @@ export interface StepExportRequest {
   requestId: string;
   customSpec: CustomAssemblySpec;
   params: Record<string, number>;
+  /** Preview assembly total volume in mm³ used to guard against analytic B-Rep divergence. */
+  expectedVolumeMm3?: number;
 }
 
 export interface StepExportResponse {
@@ -259,7 +261,9 @@ export interface CustomPrimitiveSpec {
     | "extrude_polygon"
     | "revolve_profile";
   operation?: "add" | "subtract" | "intersect";
-  /** Optional list of additive primitive IDs this subtract/intersect operation targets. */
+  /** Optional shared group id for "add" primitives that belong to one monolithic 3D-printed body. */
+  partGroup?: string;
+  /** Optional list of additive primitive IDs or partGroups this subtract/intersect operation targets. */
   targetIds?: string[];
   /** 3D geometric CENTER [cx, cy, cz] in mm (Z-up). */
   position: [number, number, number];

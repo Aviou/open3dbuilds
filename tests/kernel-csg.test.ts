@@ -182,6 +182,42 @@ describe("Manifold-3D custom CSG kernel", () => {
     assert.equal(dice.isWatertight, true);
     assert.ok(dice.volumeMm3 > 4000 && dice.volumeMm3 < 7950, `Expected clipped cube vol, got ${dice.volumeMm3}`);
   });
+
+  it("fuses monolithic multi-primitive AI builds (L-bracket & enclosure standoffs) into single printable bodies", () => {
+    // 1. L-bracket without explicit partGroup: 3 touching same-color PLA primitives + 4 holes -> 1 solid part
+    const lBracket: CustomAssemblySpec = {
+      id: "auto-fused-bracket",
+      title: "L-Bracket",
+      description: "Monolithic L-bracket auto-fused from flanges and gusset",
+      primitives: [
+        { id: "horiz", name: "Horizontal Flange", kind: "box", operation: "add", position: [30, 0, 3], size: [60, 40, 6], colorHex: "#3e4652", material: "pla" },
+        { id: "vert", name: "Vertical Flange", kind: "box", operation: "add", position: [3, 0, 30], size: [6, 40, 60], colorHex: "#3e4652", material: "pla" },
+        { id: "gusset", name: "Triangular Gusset", kind: "box", operation: "add", position: [16, 0, 16], size: [26, 6, 26], colorHex: "#3e4652", material: "pla" },
+        { id: "h1", name: "Hole 1", kind: "cylinder", operation: "subtract", position: [45, -12, 3], size: [5, 5, 12], colorHex: "#000000" },
+        { id: "h2", name: "Hole 2", kind: "cylinder", operation: "subtract", position: [45, 12, 3], size: [5, 5, 12], colorHex: "#000000" },
+      ],
+    };
+    const builtBracket = buildCustomAssembly(lBracket, { scale: 1 }, {}, "standard", mApi);
+    assert.equal(builtBracket.parts.length, 1, "L-bracket flanges + gusset should fuse into 1 printed body");
+    assert.equal(builtBracket.parts[0].isWatertight, true);
+    assert.equal(builtBracket.parts[0].engineUsed, "manifold");
+
+    // 2. Enclosure with base + walls + standoffs + separate detachable Lid -> 2 printable bodies
+    const piCase: CustomAssemblySpec = {
+      id: "pi-case",
+      title: "SBC Enclosure",
+      description: "Case base with integrated standoffs plus removable lid",
+      primitives: [
+        { id: "floor", name: "Case Floor", kind: "box", operation: "add", partGroup: "case_base", position: [0, 0, 1.5], size: [90, 60, 3], colorHex: "#2c3440", material: "pla" },
+        { id: "standoff_1", name: "PCB Standoff 1", kind: "cylinder", operation: "add", partGroup: "case_base", position: [-30, -20, 4.9], size: [6, 6, 3.8], colorHex: "#2c3440", material: "pla" },
+        { id: "standoff_2", name: "PCB Standoff 2", kind: "cylinder", operation: "add", partGroup: "case_base", position: [30, 20, 4.9], size: [6, 6, 3.8], colorHex: "#2c3440", material: "pla" },
+        { id: "lid", name: "Case Lid", kind: "box", operation: "add", partGroup: "case_lid", position: [0, 0, 24], size: [90, 60, 3], colorHex: "#2c3440", material: "pla" },
+      ],
+    };
+    const builtCase = buildCustomAssembly(piCase, { scale: 1 }, {}, "standard", mApi);
+    assert.equal(builtCase.parts.length, 2, "Enclosure should produce 2 parts (fused case_base + case_lid)");
+    assert.ok(builtCase.parts.every((p) => p.isWatertight));
+  });
 });
 
 describe("Showcase assemblies parity", () => {

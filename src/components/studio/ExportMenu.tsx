@@ -164,8 +164,13 @@ export function ExportMenu({
         // watertight shared-edge faceted AP242 STEP for mesh-only or procedural assemblies.
         if (customSpec && !onlyPartIds) {
           showToast("Exporting analytic B-Rep STEP via OpenCASCADE…");
+          const partVolMap = new Map(parts.map((p) => [p.partId, p.volumeMm3]));
+          const expectedVolumeMm3 = exportInstances.reduce(
+            (acc, inst) => acc + (partVolMap.get(inst.partId) ?? 0),
+            0,
+          );
           void getCadKernelSupervisor()
-            .exportAnalyticStep({ customSpec, params })
+            .exportAnalyticStep({ customSpec, params, expectedVolumeMm3 })
             .then((res) => {
               if (res.ok && res.bytes && res.bytes.byteLength > 0) {
                 downloadBinaryFile(res.bytes, `${slug}.step`, "application/step");
@@ -176,7 +181,7 @@ export function ExportMenu({
                 const bytes = buildStepAp242(projectTitle, parts, exportInstances);
                 downloadBinaryFile(bytes, `${slug}.step`, "application/step");
                 showToast(
-                  `Exported ${slug}.step (AP242 faceted solid · ${(bytes.byteLength / 1024).toFixed(0)} KB)`,
+                  `Exported ${slug}.step (AP242 watertight solid · ${(bytes.byteLength / 1024).toFixed(0)} KB)`,
                 );
               }
             });
@@ -197,13 +202,13 @@ export function ExportMenu({
         type="button"
         data-testid="export-menu-btn"
         onClick={() => setOpen((v) => !v)}
-        className={`flex h-7 items-center gap-1.5 rounded-lg bg-[#0b0b0b] px-2.5 text-[12.5px] font-medium text-white transition hover:bg-[#2a2a2a] ${
+        className={`flex h-7 items-center gap-1 @[400px]:gap-1.5 rounded-lg bg-[#0b0b0b] px-2 @[400px]:px-2.5 text-[12px] @[400px]:text-[12.5px] font-medium text-white transition hover:bg-[#2a2a2a] ${
           compact ? "px-2" : ""
         }`}
       >
         <Download className="h-3.5 w-3.5" />
         <span>{buttonLabel}</span>
-        <ChevronDown className="h-3 w-3 opacity-80" />
+        <ChevronDown className="hidden @[380px]:block h-3 w-3 opacity-80" />
       </button>
 
       {open && (

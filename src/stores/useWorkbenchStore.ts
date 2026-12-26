@@ -273,6 +273,8 @@ export interface WorkbenchState {
   printPlateCount: number;
   printWarnings: string[];
   overlapHits: OverlapHit[];
+  /** Whether 3D red interference volumes & badges are shown in the viewport (collapsed by default). */
+  showInterferenceOverlay: boolean;
 
   // Pro-CAD Intelligence
   limitGuard: LimitGuardState;
@@ -413,6 +415,7 @@ export interface WorkbenchState {
   setBuildMuted: (m: boolean) => void;
   setPrintAnalysis: (placements: BedPlacement[], plateCount: number, warnings: string[]) => void;
   setOverlapHits: (hits: OverlapHit[]) => void;
+  setShowInterferenceOverlay: (show: boolean) => void;
 
   setLimitGuard: (patch: Partial<LimitGuardState>) => void;
   clampSafeBounds: () => void;
@@ -574,6 +577,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   printPlateCount: 1,
   printWarnings: [],
   overlapHits: [],
+  showInterferenceOverlay: false,
 
   limitGuard: { status: "idle", testedCount: 0, passedCount: 0, results: [] },
   showReferenceParts: false,
@@ -635,6 +639,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       instances: [],
       diagnostics: [],
       overlapHits: [],
+  showInterferenceOverlay: false,
       versions: [],
       activeVersion: 1,
       comparingVersion: null,
@@ -699,6 +704,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       instances: [],
       diagnostics: [],
       overlapHits: [],
+  showInterferenceOverlay: false,
       versions: [],
       activeVersion: 1,
       comparingVersion: null,
@@ -735,6 +741,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       instances: [],
       diagnostics: [],
       overlapHits: [],
+  showInterferenceOverlay: false,
       versions: [],
       activeVersion: 1,
       comparingVersion: null,
@@ -784,6 +791,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       instances: [],
       diagnostics: [],
       overlapHits: [],
+  showInterferenceOverlay: false,
       suppressedFeatures: {},
       hiddenBodies: {},
       isolatedBodyId: null,
@@ -871,6 +879,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       activeVersion: 1,
       comparingVersion: null,
       overlapHits: [],
+  showInterferenceOverlay: false,
       diagnostics: [],
       parts: model.parts,
       instances: model.instances,
@@ -1401,6 +1410,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   setPrintAnalysis: (printPlacements, printPlateCount, printWarnings) =>
     set({ printPlacements, printPlateCount, printWarnings }),
   setOverlapHits: (overlapHits) => set({ overlapHits }),
+  setShowInterferenceOverlay: (showInterferenceOverlay) => set({ showInterferenceOverlay }),
 
   setLimitGuard: (patch) => set((state) => ({ limitGuard: { ...state.limitGuard, ...patch } })),
 

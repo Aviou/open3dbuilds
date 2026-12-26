@@ -22,6 +22,12 @@ import {
   getShowcaseFeatures,
   MATERIAL_DENSITY_G_PER_MM3,
 } from "./showcase-assemblies";
+import {
+  bboxesOverlap,
+  classifyRevolveProfile,
+  estimatePrimWorldBBox,
+  groupAdditivePrimitives,
+} from "./custom-grouping";
 
 /** Reference desk slab footprint in mm (span away from the clamped edge, then depth). */
 const DESK_REF_SPAN_MM = 190;
@@ -266,6 +272,54 @@ function makeLathe(profile: Array<[number, number]>, segs = 32): RawMesh {
   for (let s = 0; s < segs; s++) {
     const next = (s + 1) % segs;
     indices.push(topCenter, topStart + s, topStart + next);
+  }
+
+  return { positions, indices };
+}
+
+/**
+ * Watertight closed-loop surface of revolution for an off-axis cross-section polygon
+ * (e.g., hollow vase wall, ring, bushing). Connects the last profile vertex back to vertex 0
+ * with NO center caps at r = 0, and ensures outward-facing positive signed volume.
+ */
+function makeClosedLathe(profile: Array<[number, number]>, segs = 32): RawMesh {
+  const positions: number[] = [];
+  const indices: number[] = [];
+  const m = profile.length;
+
+  for (let r = 0; r < m; r++) {
+    const [rad, z] = profile[r];
+    for (let s = 0; s < segs; s++) {
+      const a = (s / segs) * Math.PI * 2;
+      positions.push(Math.cos(a) * rad, Math.sin(a) * rad, z);
+    }
+  }
+
+  for (let r = 0; r < m; r++) {
+    const row0 = r * segs;
+    const row1 = ((r + 1) % m) * segs;
+    for (let s = 0; s < segs; s++) {
+      const next = (s + 1) % segs;
+      indices.push(row0 + s, row0 + next, row1 + next);
+      indices.push(row0 + s, row1 + next, row1 + s);
+    }
+  }
+
+  // Flip winding if the 2D profile was wound inward (negative 3D signed volume)
+  let vol6 = 0;
+  for (let t = 0; t < indices.length; t += 3) {
+    const i0 = indices[t] * 3, i1 = indices[t + 1] * 3, i2 = indices[t + 2] * 3;
+    vol6 +=
+      positions[i0] * (positions[i1 + 1] * positions[i2 + 2] - positions[i1 + 2] * positions[i2 + 1]) +
+      positions[i0 + 1] * (positions[i1 + 2] * positions[i2] - positions[i1] * positions[i2 + 2]) +
+      positions[i0 + 2] * (positions[i1] * positions[i2 + 1] - positions[i1 + 1] * positions[i2]);
+  }
+  if (vol6 < 0) {
+    for (let t = 0; t < indices.length; t += 3) {
+      const tmp = indices[t + 1];
+      indices[t + 1] = indices[t + 2];
+      indices[t + 2] = tmp;
+    }
   }
 
   return { positions, indices };
@@ -1839,16 +1893,34 @@ function buildCenteredPrimitiveRaw(
     return makeExtrudedPolygonCentered(scaledProfile, scaledHoles, sz);
   }
   if (prim.kind === "revolve_profile" && prim.profile2d && prim.profile2d.length >= 2) {
-    const profile = prim.profile2d.map(
-      ([r, z]) => [Math.max(0.15, r * scaleFactor), z * scaleFactor] as [number, number],
-    );
-    const minZ = Math.min(...profile.map((p) => p[1]));
-    const maxZ = Math.max(...profile.map((p) => p[1]));
-    const midZ = (minZ + maxZ) * 0.5;
-    return makeLathe(
-      profile.map(([r, z]) => [r, z - midZ] as [number, number]),
-      segs,
-    );
+    const classified = classifyRevolveProfile(prim.profile2d, scaleFactor);
+    if (classified) {
+      if (classified.mode === "closed_off_axis") {
+        return makeClosedLathe(classified.points, segs);
+      }
+      // For on-axis hollow cups or open solid silhouettes, clamp tiny non-zero rings to avoid degenerate poles
+      const lathePts = classified.points.map(
+        ([r, z]) => [Math.max(0.08, r), z] as [number, number],
+      );
+      const raw = makeLathe(lathePts, segs);
+      // Verify outward orientation (e.g. if caller listed inner wall before outer wall)
+      let vol6 = 0;
+      for (let t = 0; t < raw.indices.length; t += 3) {
+        const i0 = raw.indices[t] * 3, i1 = raw.indices[t + 1] * 3, i2 = raw.indices[t + 2] * 3;
+        vol6 +=
+          raw.positions[i0] * (raw.positions[i1 + 1] * raw.positions[i2 + 2] - raw.positions[i1 + 2] * raw.positions[i2 + 1]) +
+          raw.positions[i0 + 1] * (raw.positions[i1 + 2] * raw.positions[i2] - raw.positions[i1] * raw.positions[i2 + 2]) +
+          raw.positions[i0 + 2] * (raw.positions[i1] * raw.positions[i2 + 1] - raw.positions[i1 + 1] * raw.positions[i2]);
+      }
+      if (vol6 < 0) {
+        for (let t = 0; t < raw.indices.length; t += 3) {
+          const tmp = raw.indices[t + 1];
+          raw.indices[t + 1] = raw.indices[t + 2];
+          raw.indices[t + 2] = tmp;
+        }
+      }
+      return raw;
+    }
   }
   if (prim.kind === "cylinder") {
     const bevel = isSubtractor ? 0 : Math.min(prim.bevel ?? 0.6, sz * 0.2, sx * 0.15, sy * 0.15);
@@ -2037,79 +2109,10 @@ function buildWorldManifoldForPrim(
   }
 }
 
-/** Computes a conservative world AABB for a centered primitive with rotation & translation. */
-function estimatePrimWorldBBox(
-  prim: CustomPrimitiveSpec,
-  scaleFactor: number,
-): [number, number, number, number, number, number] {
-  let minLx = -Math.max(0.5, (prim.size[0] || 20) * scaleFactor) * 0.5;
-  let maxLx = -minLx;
-  let minLy = -Math.max(0.5, (prim.size[1] || 20) * scaleFactor) * 0.5;
-  let maxLy = -minLy;
-  let minLz = -Math.max(0.5, (prim.size[2] || 20) * scaleFactor) * 0.5;
-  let maxLz = -minLz;
-
-  if (prim.kind === "cone") {
-    const r = Math.max(maxLx, maxLy);
-    minLx = minLy = -r;
-    maxLx = maxLy = r;
-  } else if (prim.kind === "extrude_polygon" && prim.profile2d && prim.profile2d.length >= 3) {
-    minLx = Math.min(...prim.profile2d.map((p) => p[0] * scaleFactor));
-    maxLx = Math.max(...prim.profile2d.map((p) => p[0] * scaleFactor));
-    minLy = Math.min(...prim.profile2d.map((p) => p[1] * scaleFactor));
-    maxLy = Math.max(...prim.profile2d.map((p) => p[1] * scaleFactor));
-  } else if (prim.kind === "revolve_profile" && prim.profile2d && prim.profile2d.length >= 2) {
-    const maxR = Math.max(...prim.profile2d.map((p) => Math.abs(p[0]) * scaleFactor));
-    const zs = prim.profile2d.map((p) => p[1] * scaleFactor);
-    const halfH = Math.max(0.5, (Math.max(...zs) - Math.min(...zs)) * 0.5);
-    minLx = minLy = -maxR;
-    maxLx = maxLy = maxR;
-    minLz = -halfH;
-    maxLz = halfH;
-  }
-
-  const [px, py, pz] = prim.position;
-  const [rx, ry, rz] = prim.rotationDeg ?? [0, 0, 0];
-  const m = makeMatrix16(px * scaleFactor, py * scaleFactor, pz * scaleFactor, rx, ry, rz);
-
-  let minX = Infinity, minY = Infinity, minZ = Infinity;
-  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-  for (const x of [minLx, maxLx]) {
-    for (const y of [minLy, maxLy]) {
-      for (const z of [minLz, maxLz]) {
-        const wx = m[0] * x + m[4] * y + m[8] * z + m[12];
-        const wy = m[1] * x + m[5] * y + m[9] * z + m[13];
-        const wz = m[2] * x + m[6] * y + m[10] * z + m[14];
-        if (wx < minX) minX = wx;
-        if (wy < minY) minY = wy;
-        if (wz < minZ) minZ = wz;
-        if (wx > maxX) maxX = wx;
-        if (wy > maxY) maxY = wy;
-        if (wz > maxZ) maxZ = wz;
-      }
-    }
-  }
-  return [minX, minY, minZ, maxX, maxY, maxZ];
-}
-
-function bboxesOverlap(
-  a: [number, number, number, number, number, number],
-  b: [number, number, number, number, number, number],
-  pad = 0.05,
-): boolean {
-  return (
-    a[0] <= b[3] + pad &&
-    a[3] >= b[0] - pad &&
-    a[1] <= b[4] + pad &&
-    a[4] >= b[1] - pad &&
-    a[2] <= b[5] + pad &&
-    a[5] >= b[2] - pad
-  );
-}
-
 /**
  * Builds any LLM-authored CustomAssemblySpec (from /api/sketch or /api/cad-author)
- * using centered hybrid primitives and real Manifold-3D CSG boolean subtractions.
+ * using centered hybrid primitives, monolithic part-group boolean unions, and real
+ * Manifold-3D CSG boolean subtractions/intersections.
  */
 export function buildCustomAssembly(
   spec: CustomAssemblySpec,
@@ -2135,6 +2138,8 @@ export function buildCustomAssembly(
     }
   }
 
+  const groups = groupAdditivePrimitives(addPrims, scaleFactor);
+
   if (boolPrims.length > 0 && !manifoldApi) {
     diagnostics.push({
       severity: "warning",
@@ -2159,26 +2164,29 @@ export function buildCustomAssembly(
   }
 
   try {
-    for (let i = 0; i < addPrims.length; i++) {
-      const prim = addPrims[i];
-      const sx = Math.max(0.5, (prim.size[0] || 20) * scaleFactor);
-      const sy = Math.max(0.5, (prim.size[1] || 20) * scaleFactor);
-      const sz = Math.max(0.5, (prim.size[2] || 20) * scaleFactor);
-      const [px, py, pz] = prim.position;
-      const [rx, ry, rz] = prim.rotationDeg ?? [0, 0, 0];
-      const wx = px * scaleFactor;
-      const wy = py * scaleFactor;
-      const wz = pz * scaleFactor;
+    for (let i = 0; i < groups.length; i++) {
+      const group = groups[i];
+      const isSingle = group.primitives.length === 1;
+      const primary = group.primitives[0];
+      const [gMinX, gMinY, gMinZ, gMaxX, gMaxY, gMaxZ] = group.bbox;
+      const wx = isSingle ? primary.position[0] * scaleFactor : (gMinX + gMaxX) * 0.5;
+      const wy = isSingle ? primary.position[1] * scaleFactor : (gMinY + gMaxY) * 0.5;
+      const wz = isSingle ? primary.position[2] * scaleFactor : (gMinZ + gMaxZ) * 0.5;
+      const [rx, ry, rz] = isSingle ? (primary.rotationDeg ?? [0, 0, 0]) : [0, 0, 0];
 
-      const addBBox = estimatePrimWorldBBox(prim, scaleFactor);
       const matchingBoolKeys: string[] = [];
       for (let sIdx = 0; sIdx < boolPrims.length; sIdx++) {
         const sub = boolPrims[sIdx];
         const explicitTargets = sub.prim.targetIds;
         const targeted =
           explicitTargets && explicitTargets.length > 0
-            ? explicitTargets.includes(prim.id)
-            : bboxesOverlap(addBBox, sub.bbox);
+            ? explicitTargets.some(
+                (t) =>
+                  group.primitiveIds.has(t) ||
+                  t === group.groupId ||
+                  (group.partGroup && t.trim().toLowerCase() === group.partGroup.trim().toLowerCase()),
+              )
+            : bboxesOverlap(group.bbox, sub.bbox);
         if (targeted) {
           const key = `${sub.prim.id}:${sIdx}`;
           if (boolManifolds.has(key)) matchingBoolKeys.push(key);
@@ -2189,11 +2197,25 @@ export function buildCustomAssembly(
       let bakedRotationIntoMesh = false;
       let engineUsed: PackedPartMesh["engineUsed"] = "hybrid-procedural";
 
-      if (matchingBoolKeys.length > 0 && manifoldApi) {
-        const initialSolid = buildWorldManifoldForPrim(prim, scaleFactor, segs, manifoldApi, false);
-        if (initialSolid) {
-          let currentSolid: ManifoldObj = initialSolid;
-          try {
+      // Use Manifold-3D whenever we are fusing multiple primitives into one monolithic solid
+      // OR applying subtract/intersect cutouts.
+      if ((!isSingle || matchingBoolKeys.length > 0) && manifoldApi) {
+        let currentSolid: ManifoldObj | null = null;
+        try {
+          for (const prim of group.primitives) {
+            const partSolid = buildWorldManifoldForPrim(prim, scaleFactor, segs, manifoldApi, false);
+            if (!partSolid) continue;
+            if (!currentSolid) {
+              currentSolid = partSolid;
+            } else {
+              const fused: ManifoldObj = currentSolid.add(partSolid);
+              currentSolid.delete();
+              partSolid.delete();
+              currentSolid = fused;
+            }
+          }
+
+          if (currentSolid) {
             for (const key of matchingBoolKeys) {
               const tool = boolManifolds.get(key);
               if (!tool) continue;
@@ -2207,7 +2229,7 @@ export function buildCustomAssembly(
             }
             if (!currentSolid.isEmpty?.() && (currentSolid.numTri?.() ?? 1) > 0) {
               const worldRaw = manifoldToRaw(currentSolid);
-              // Recenter into the part's local origin `(wx, wy, wz)` so explode & bbox stay clean.
+              // Recenter into the group's local origin `(wx, wy, wz)` so explode & bbox stay clean.
               raw = transformRaw(worldRaw, -wx, -wy, -wz);
               bakedRotationIntoMesh = true;
               engineUsed = "manifold";
@@ -2215,15 +2237,16 @@ export function buildCustomAssembly(
               diagnostics.push({
                 severity: "info",
                 code: "EMPTY_CSG_RESULT",
-                message: `Part "${prim.name}" was completely removed by boolean operations.`,
+                message: `Part "${group.name}" was completely removed by boolean operations.`,
               });
               currentSolid.delete();
               continue;
             }
-          } catch {
-            // Fall back to uncut procedural mesh on unexpected CSG failure
-            raw = null;
-          } finally {
+          }
+        } catch {
+          raw = null;
+        } finally {
+          if (currentSolid) {
             try {
               currentSolid.delete();
             } catch {
@@ -2234,14 +2257,47 @@ export function buildCustomAssembly(
       }
 
       if (!raw) {
-        raw = buildCenteredPrimitiveRaw(prim, sx, sy, sz, segs, false, scaleFactor);
+        if (isSingle) {
+          const sx = Math.max(0.5, (primary.size[0] || 20) * scaleFactor);
+          const sy = Math.max(0.5, (primary.size[1] || 20) * scaleFactor);
+          const sz = Math.max(0.5, (primary.size[2] || 20) * scaleFactor);
+          raw = buildCenteredPrimitiveRaw(primary, sx, sy, sz, segs, false, scaleFactor);
+        } else {
+          // Procedural fallback merge when Manifold WASM is unavailable
+          const merged = createEmptyRaw();
+          for (const prim of group.primitives) {
+            const sx = Math.max(0.5, (prim.size[0] || 20) * scaleFactor);
+            const sy = Math.max(0.5, (prim.size[1] || 20) * scaleFactor);
+            const sz = Math.max(0.5, (prim.size[2] || 20) * scaleFactor);
+            const pRaw = buildCenteredPrimitiveRaw(prim, sx, sy, sz, segs, false, scaleFactor);
+            const [prx, pry, prz] = prim.rotationDeg ?? [0, 0, 0];
+            const m = makeMatrix16(
+              prim.position[0] * scaleFactor - wx,
+              prim.position[1] * scaleFactor - wy,
+              prim.position[2] * scaleFactor - wz,
+              prx,
+              pry,
+              prz,
+            );
+            const worldPos = new Array<number>(pRaw.positions.length);
+            for (let v = 0; v < pRaw.positions.length; v += 3) {
+              const x = pRaw.positions[v], y = pRaw.positions[v + 1], z = pRaw.positions[v + 2];
+              worldPos[v] = m[0] * x + m[4] * y + m[8] * z + m[12];
+              worldPos[v + 1] = m[1] * x + m[5] * y + m[9] * z + m[13];
+              worldPos[v + 2] = m[2] * x + m[6] * y + m[10] * z + m[14];
+            }
+            mergeRaw(merged, { positions: worldPos, indices: pRaw.indices });
+          }
+          raw = merged;
+          bakedRotationIntoMesh = true;
+        }
       }
 
-      const matKind: MaterialKind = prim.material ?? "pla";
+      const matKind: MaterialKind = group.material ?? "pla";
       const built = finalizePart(
         spec.id,
-        prim.id,
-        prim.name,
+        group.groupId,
+        group.name,
         raw,
         matKind,
         params,
@@ -2252,15 +2308,15 @@ export function buildCustomAssembly(
       parts.push(built.part);
       diagnostics.push(...built.diagnostics);
 
-      const radialAngle = (i / Math.max(1, addPrims.length)) * Math.PI * 2;
+      const radialAngle = (i / Math.max(1, groups.length)) * Math.PI * 2;
       instances.push({
-        bodyId: prim.id,
-        partId: prim.id,
-        name: prim.name,
+        bodyId: group.groupId,
+        partId: group.groupId,
+        name: group.name,
         matrix16: bakedRotationIntoMesh
           ? makeMatrix16(wx, wy, wz, 0, 0, 0)
           : makeMatrix16(wx, wy, wz, rx, ry, rz),
-        colorHex: prim.colorHex || "#c4694b",
+        colorHex: group.colorHex || "#c4694b",
         material: matKind,
         materialLabel: `${matKind.toUpperCase()}`,
         explodeDir: [Math.cos(radialAngle) * 35, Math.sin(radialAngle) * 35, 18 * (i % 3)],

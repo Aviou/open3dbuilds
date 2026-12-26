@@ -52,4 +52,43 @@ describe("Real MuJoCo WASM mj_step solver", () => {
       world.dispose();
     }
   });
+
+  it("uses real convex-hull collision + off-center COM so a top-heavy body genuinely topples", async () => {
+    const mod = await import("../node_modules/mujoco-js/dist/mujoco_wasm.js");
+    const loadMujoco = (mod as unknown as { default: () => Promise<MujocoModule> }).default;
+    const mj = await loadMujoco();
+
+    // Narrow 20x20 mm base, 140 mm tall with overhanging top lip at X = +45 mm and high off-center COM
+    const hullVerticesMm = [
+      -10, -10, 0,   10, -10, 0,   10, 10, 0,   -10, 10, 0,
+      -10, -10, 140, 10, -10, 140, 10, 10, 140, -10, 10, 140,
+      45, 0, 140,
+    ];
+    const world = new MujocoWorld(mj, "topple_test", [
+      {
+        id: "top_heavy",
+        originMm: [0, 0, 0],
+        radiusMm: 25,
+        heightMm: 140,
+        massGrams: 120,
+        friction: 0.48,
+        extentsMm: [55, 20, 140],
+        comMm: [22, 0, 110],
+        hullVerticesMm,
+      },
+    ]);
+
+    try {
+      // Drop from just 20 mm above desk and let gravity act for 1.5s
+      world.setBodyState("top_heavy", [0, 0, 20], [0, 4, 0], [0, 0, 0], [0, 0, 0]);
+      for (let i = 0; i < 95; i++) {
+        world.step(0.016);
+      }
+      const settled = world.readBody("top_heavy")!;
+      const tiltDeg = Math.hypot(settled.rotDeg[0], settled.rotDeg[1]);
+      assert.ok(tiltDeg > 35, `Expected top-heavy convex hull to topple (>35 deg), got ${tiltDeg.toFixed(1)} deg`);
+    } finally {
+      world.dispose();
+    }
+  });
 });

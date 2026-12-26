@@ -48,6 +48,8 @@ export function PartsTreeDrawer() {
   const showReferenceParts = useWorkbenchStore((s) => s.showReferenceParts);
   const setShowReferenceParts = useWorkbenchStore((s) => s.setShowReferenceParts);
   const overlapHits = useWorkbenchStore((s) => s.overlapHits);
+  const showInterferenceOverlay = useWorkbenchStore((s) => s.showInterferenceOverlay);
+  const setShowInterferenceOverlay = useWorkbenchStore((s) => s.setShowInterferenceOverlay);
   const printerId = useWorkbenchStore((s) => s.printerId);
 
   const [expandedPart, setExpandedPart] = useState<string | null>(null);
@@ -163,23 +165,35 @@ export function PartsTreeDrawer() {
       <div className="flex-1 overflow-y-auto px-2 py-2">
         {sectionTab === "tree" ? (
           <div className="space-y-1">
-            {/* Interference status & the one-click Show/Hide Reference toggle */}
+            {/* Interference status (3D red markers collapsed by default; click to inspect) & Show/Hide Reference */}
             <div className="mb-1.5 flex items-center justify-between gap-1.5">
-              <span
-                data-testid="overlap-status-badge"
-                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
-                  overlapHits.length === 0
-                    ? "bg-[#e6f6ee] text-[#0b6b45]"
-                    : "bg-[#fdeaea] text-[#b3261e]"
-                }`}
-              >
-                {overlapHits.length === 0 ? (
+              {overlapHits.length === 0 ? (
+                <span
+                  data-testid="overlap-status-badge"
+                  className="inline-flex items-center gap-1 rounded-full bg-[#e6f6ee] px-2 py-0.5 text-[10.5px] font-semibold text-[#0b6b45]"
+                >
                   <CheckCircle2 className="h-3 w-3" />
-                ) : (
+                  0 Overlaps
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="overlap-status-badge"
+                  onClick={() => setShowInterferenceOverlay(!showInterferenceOverlay)}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-semibold transition ${
+                    showInterferenceOverlay
+                      ? "border-[#dc2626]/40 bg-[#dc2626] text-white"
+                      : "border-[#dc2626]/25 bg-[#fdeaea] text-[#b3261e] hover:bg-[#fbd5d5]"
+                  }`}
+                  title="Click to show or hide 3D interference regions in the viewport"
+                >
                   <AlertTriangle className="h-3 w-3" />
-                )}
-                {overlapHits.length === 0 ? "0 Overlaps" : `${overlapHits.length} Overlaps`}
-              </span>
+                  <span>
+                    {overlapHits.length} Overlap{overlapHits.length === 1 ? "" : "s"} ·{" "}
+                    {showInterferenceOverlay ? "Hide" : "Inspect"}
+                  </span>
+                </button>
+              )}
               {hasReferenceParts && (
                 <button
                   type="button"
@@ -421,8 +435,15 @@ export function PartsTreeDrawer() {
               >
                 <span className="flex items-center gap-1.5 font-semibold">
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                  {overlapHits.length} Part Overlap{overlapHits.length === 1 ? "" : "s"} Detected
+                  {overlapHits.length} Part Overlap{overlapHits.length === 1 ? "" : "s"}
                 </span>
+                <button
+                  type="button"
+                  onClick={() => setShowInterferenceOverlay(!showInterferenceOverlay)}
+                  className="shrink-0 rounded-md bg-[#b3261e]/12 px-2 py-0.5 text-[10.5px] font-semibold text-[#b3261e] hover:bg-[#b3261e]/20"
+                >
+                  {showInterferenceOverlay ? "Hide 3D" : "Show 3D"}
+                </button>
               </div>
             ) : (
               limitGuard.status !== "idle" && (

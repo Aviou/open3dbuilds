@@ -36,6 +36,12 @@ interface PhysicsInitMsg {
   sceneKind: string;
   massGrams: number;
   sliderValue: number;
+  /** Real world-space extents `[sizeX, sizeY, sizeZ]` in mm for the CAD assembly. */
+  assemblyExtentsMm?: [number, number, number];
+  /** Real mass-weighted center of mass `[cx, cy, cz]` in mm. */
+  assemblyComMm?: [number, number, number];
+  /** Downsampled world-space surface vertices `[x0,y0,z0,...]` in mm for MuJoCo convex-hull collision. */
+  assemblyHullVerticesMm?: number[];
   /** Grabbable desk props registered as additional dynamic bodies. */
   bodies?: DynamicBodySpec[];
 }
@@ -330,8 +336,11 @@ function allBodies(): RigidBody[] {
 let mujocoModule: MujocoModule | null = null;
 let mujocoWorld: MujocoWorld | null = null;
 let mujocoBooting: Promise<MujocoModule | null> | null = null;
+let assemblyExtentsMm: [number, number, number] | undefined;
+let assemblyComMm: [number, number, number] | undefined;
+let assemblyHullVerticesMm: number[] | undefined;
 
-function buildMujocoConfigs(): MujocoBodyConfig[] {
+function buildMujocoConfigs(includeHull = true): MujocoBodyConfig[] {
   return [
     {
       id: ASSEMBLY_BODY_ID,
@@ -341,6 +350,9 @@ function buildMujocoConfigs(): MujocoBodyConfig[] {
       massGrams: assemblyBody.spec.massGrams,
       friction: assemblyBody.spec.friction,
       shape: "box",
+      extentsMm: assemblyExtentsMm,
+      comMm: assemblyComMm,
+      hullVerticesMm: includeHull ? assemblyHullVerticesMm : undefined,
     },
     ...Array.from(bodies.values()).map((b) => ({
       id: b.id,
@@ -358,11 +370,17 @@ function rebuildMujocoWorld(): void {
   if (!mujocoModule) return;
   try {
     mujocoWorld?.dispose();
-    mujocoWorld = new MujocoWorld(mujocoModule, assemblyId, buildMujocoConfigs());
+    mujocoWorld = new MujocoWorld(mujocoModule, assemblyId, buildMujocoConfigs(true));
     mujocoLoaded = true;
   } catch {
-    mujocoWorld = null;
-    mujocoLoaded = false;
+    // If degenerate/coplanar hull vertices fail QuickHull, retry cleanly with real-extents box
+    try {
+      mujocoWorld = new MujocoWorld(mujocoModule, assemblyId, buildMujocoConfigs(false));
+      mujocoLoaded = true;
+    } catch {
+      mujocoWorld = null;
+      mujocoLoaded = false;
+    }
   }
 }
 
@@ -496,12 +514,28 @@ self.onmessage = (ev: MessageEvent<IncomingMsg>) => {
   if (msg.type === "init") {
     assemblyId = msg.assemblyId;
     assemblyMassKg = Math.max(0.05, msg.massGrams / 1000);
+    assemblyExtentsMm = msg.assemblyExtentsMm;
+    assemblyComMm = msg.assemblyComMm;
+    assemblyHullVerticesMm = msg.assemblyHullVerticesMm;
+    const ext = msg.assemblyExtentsMm;
+    const radiusMm = ext
+      ? Math.max(12, Math.hypot(ext[0], ext[1]) * 0.35)
+      : assemblyId === "desk-figurine"
+        ? 38
+        : assemblyId === "phone-stand"
+          ? 68
+          : 54;
+    const heightMm = ext
+      ? Math.max(4, ext[2])
+      : assemblyId === "desk-figurine"
+        ? 124
+        : 150;
     assemblyBody = new RigidBody({
       id: ASSEMBLY_BODY_ID,
       originMm: [0, 0, 0],
-      radiusMm: assemblyId === "desk-figurine" ? 38 : assemblyId === "phone-stand" ? 68 : 54,
-      heightMm: assemblyId === "desk-figurine" ? 124 : 150,
-      massGrams: Math.max(50, msg.massGrams),
+      radiusMm,
+      heightMm,
+      massGrams: Math.max(10, msg.massGrams),
       restitution: 0.28,
       friction: 0.48,
     });
@@ -630,11 +664,27 @@ self.onmessage = (ev: MessageEvent<IncomingMsg>) => {
       } else {
         const speedMs = Math.hypot(assemblyBody.vel[0], assemblyBody.vel[1], assemblyBody.vel[2]) / 1000;
         const settled = assemblyBody.pos[2] < 1.5 && speedMs < 0.05;
-        const upright = Math.hypot(assemblyBody.rot[0], assemblyBody.rot[1]) < 32;
-        const solverTag = mujocoWorld ? "MuJoCo WASM" : "6-DOF Fallback";
+        const curTiltDeg = Math.hypot(assemblyBody.rot[0], assemblyBody.rot[1]);
+        const footprint = assemblyExtentsMm ? Math.max(assemblyExtentsMm[0], assemblyExtentsMm[1]) : assemblyBody.spec.radiusMm * 2;
+        const isFlatObject = assemblyBody.spec.heightMm < footprint * 0.35;
+        const colliderTag = mujocoWorld
+          ? assemblyHullVerticesMm && assemblyHullVerticesMm.length >= 12
+            ? "MuJoCo convex-hull"
+            : "MuJoCo box-approx"
+          : "6-DOF fallback";
+        let settleVerdict: string;
+        if (isFlatObject) {
+          settleVerdict = curTiltDeg < 28 ? `Settled flat (${curTiltDeg.toFixed(1)}°)` : `Rested on edge (${curTiltDeg.toFixed(1)}°)`;
+        } else if (curTiltDeg < 28) {
+          settleVerdict = `Settled upright (${curTiltDeg.toFixed(1)}°)`;
+        } else if (curTiltDeg < 55) {
+          settleVerdict = `Tilted (${curTiltDeg.toFixed(1)}°)`;
+        } else {
+          settleVerdict = `Toppled (${curTiltDeg.toFixed(1)}°)`;
+        }
         readoutText = settled
-          ? `${solverTag} Settled · Peak ${assemblyBody.peakAltitudeMm.toFixed(0)} mm · ${upright ? "Upright PASS" : "Toppled"}`
-          : `${solverTag} · Alt ${assemblyBody.worldZ().toFixed(0)} mm · ${speedMs.toFixed(2)} m/s`;
+          ? `${colliderTag} · Peak ${assemblyBody.peakAltitudeMm.toFixed(0)} mm · ${settleVerdict}`
+          : `${colliderTag} · Alt ${assemblyBody.worldZ().toFixed(0)} mm · ${speedMs.toFixed(2)} m/s`;
       }
     }
 
