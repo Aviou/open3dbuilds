@@ -163,7 +163,7 @@ class RigidBody {
     }
     this.pos[0] += this.vel[0] * dt;
     this.pos[1] += this.vel[1] * dt;
-    this.pos[2] = Math.max(2 - this.spec.originMm[2], this.pos[2] + this.vel[2] * dt);
+    this.pos[2] = Math.max(this.minSupportFloorOffset() + 2, this.pos[2] + this.vel[2] * dt);
     this.peakAltitudeMm = Math.max(this.peakAltitudeMm, this.worldZ());
 
     // Natural gravity-pendulum tilt while suspended and swinging from the hand.
@@ -176,10 +176,28 @@ class RigidBody {
     this.angVel = [(desiredRx - this.rot[0]) * 3.5, (desiredRy - this.rot[1]) * 3.5, this.vel[0] * 0.05];
   }
 
+  /** Exact world-Z floor clearance so NO corner of the tilted OBB ever clips below the oak desk. */
+  minSupportFloorOffset(): number {
+    const rx = (this.rot[0] * Math.PI) / 180;
+    const ry = (this.rot[1] * Math.PI) / 180;
+    const rz = (this.rot[2] * Math.PI) / 180;
+    const cx = Math.cos(rx), sx = Math.sin(rx);
+    const cy = Math.cos(ry), sy = Math.sin(ry);
+    const cz = Math.cos(rz), sz = Math.sin(rz);
+    // 3rd row of Three.js XYZ Euler matrix R = Rx * Ry * Rz
+    const r20 = -cx * sy * cz + sx * sz;
+    const r21 = cx * sy * sz + sx * cz;
+    const r22 = cx * cy;
+    const r = this.spec.radiusMm;
+    const h = this.spec.heightMm;
+    const minLocalZ = -Math.abs(r20) * r - Math.abs(r21) * r + Math.min(0, r22 * h);
+    return -minLocalZ - this.spec.originMm[2];
+  }
+
   /** One ballistic substep: gravity, desktop bounce, friction, tumbling, walls. */
   integrate(h: number): number {
     let impact = 0;
-    const floorOffset = -this.spec.originMm[2]; // pos[2] value at which the body rests on the desk
+    const floorOffset = this.minSupportFloorOffset();
 
     this.vel[2] += GRAVITY_MM * h;
     this.pos[0] += this.vel[0] * h;
@@ -250,7 +268,7 @@ class RigidBody {
 
   /** True once the body has come to rest on the desk. */
   settled(): boolean {
-    const floorOffset = -this.spec.originMm[2];
+    const floorOffset = this.minSupportFloorOffset();
     return (
       this.pos[2] <= floorOffset + 1.0 &&
       Math.hypot(this.vel[0], this.vel[1], this.vel[2]) < 40 &&
@@ -259,12 +277,10 @@ class RigidBody {
   }
 
   frame(): BodyFrame {
-    // Lift the base slightly when tilted so a corner never clips below the oak desktop.
-    const tiltRad = (Math.min(82, Math.hypot(this.rot[0], this.rot[1])) * Math.PI) / 180;
-    const floorOffset = -this.spec.originMm[2];
-    const cornerLift = Math.sin(tiltRad) * this.spec.radiusMm * 0.36 * (this.pos[2] < floorOffset + 2 ? 1 : 0);
+    const floorOffset = this.minSupportFloorOffset();
+    const safeZ = Math.max(floorOffset, this.pos[2]);
     return {
-      positionMm: [this.pos[0], this.pos[1], this.pos[2] + cornerLift],
+      positionMm: [this.pos[0], this.pos[1], safeZ],
       rotationDeg: [this.rot[0], this.rot[1], this.rot[2]],
       active: this.awake,
     };
@@ -469,7 +485,7 @@ self.onmessage = (ev: MessageEvent<IncomingMsg>) => {
     assemblyBody = new RigidBody({
       id: ASSEMBLY_BODY_ID,
       originMm: [0, 0, 0],
-      radiusMm: assemblyId === "desk-figurine" ? 38 : 50,
+      radiusMm: assemblyId === "desk-figurine" ? 38 : assemblyId === "phone-stand" ? 68 : 54,
       heightMm: assemblyId === "desk-figurine" ? 124 : 150,
       massGrams: Math.max(50, msg.massGrams),
       restitution: 0.28,
@@ -514,10 +530,10 @@ self.onmessage = (ev: MessageEvent<IncomingMsg>) => {
     const body = id === ASSEMBLY_BODY_ID ? assemblyBody : bodies.get(id);
     if (!body) return;
     body.awake = true;
-    body.pos = [-48, -28, 138];
-    body.vel = [245, 72, 165];
-    body.rot = [16, -22, 14];
-    body.angVel = [120, -145, 85];
+    body.pos = [16, -30, 128];
+    body.vel = [58, -16, 95];
+    body.rot = [10, -14, 8];
+    body.angVel = [64, -72, 46];
     body.peakAltitudeMm = 138;
     body.maxTiltDeg = 22;
     maxObservedTilt = 22;
