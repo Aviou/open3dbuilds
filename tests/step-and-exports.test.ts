@@ -18,6 +18,8 @@ import { exportCustomSpecToAnalyticStep, type ReplicadLike } from "@/lib/kernel/
 import { buildOneToOneTemplateSvg } from "@/lib/kernel/exporters/export-template";
 import { buildOfflineKitZip } from "@/lib/kernel/exporters/export-kit";
 import { buildMultiSlicer3mf } from "@/lib/kernel/exporters/export-3mf";
+import { buildBinaryStl } from "@/lib/kernel/exporters/export-stl";
+import { verifyBinaryStl, verifyMultiSlicer3mf, verifyStepBytes } from "@/lib/kernel/exporters/verify-export";
 import { SHOWCASE_ASSEMBLIES } from "@/lib/kernel/showcase-assemblies";
 import type { CustomAssemblySpec } from "@/workers/protocol";
 
@@ -121,6 +123,37 @@ describe("STEP B-Rep & Faceted Exporters (verified in OpenCASCADE)", () => {
     // Re-import back into OpenCASCADE to verify valid closed solids
     const reimported = await replicad.importSTEP(new Blob([bytes.slice()], { type: "application/step" }));
     assert.equal(countOcctSolids(reimported), 2);
+    assert.equal(verifyStepBytes(bytes).ok, true);
+  });
+
+  it("exports OpenCASCADE shelled + filleted solids with real analytic surfaces and verifies STL/3MF/STEP re-read guards", async () => {
+    const shelledBox: CustomAssemblySpec = {
+      id: "occt-shell-fillet",
+      title: "Shelled Enclosure",
+      description: "Uniform 2.5 mm open-top box + filleted block",
+      primitives: [
+        { id: "enclosure", name: "Enclosure", kind: "box", operation: "add", shellThicknessMm: 2.5, shellOpenFace: "top", position: [0, 0, 12], size: [60, 40, 24], colorHex: "#2c3440" },
+        { id: "block", name: "Filleted Block", kind: "box", operation: "add", filletMm: 3, position: [90, 0, 10], size: [30, 30, 20], colorHex: "#c4694b" },
+      ],
+    };
+
+    const preview = buildCustomAssembly(shelledBox, { scale: 1 }, {}, "standard", mApi);
+    const previewVol = preview.parts.reduce((acc, p) => acc + p.volumeMm3, 0);
+
+    const { bytes, solidCount } = await exportCustomSpecToAnalyticStep(replicad, shelledBox, { scale: 1 }, previewVol);
+    assert.equal(solidCount, 2);
+    const stepText = new TextDecoder().decode(bytes);
+    assert.ok((stepText.match(/CYLINDRICAL_SURFACE/g) ?? []).length >= 8, "Filleted block must emit real CYLINDRICAL_SURFACE fillets");
+    assert.equal(verifyStepBytes(bytes).ok, true);
+
+    // Verify STL & 3MF re-read guards pass on valid exports
+    const stlBytes = buildBinaryStl(preview.parts, preview.instances, { units: "metric" });
+    const stlCheck = verifyBinaryStl(stlBytes, previewVol);
+    assert.equal(stlCheck.ok, true, stlCheck.warning);
+
+    const mfBytes = buildMultiSlicer3mf("Shelled Enclosure", preview.parts, preview.instances, { bedSizeMm: [256, 256] });
+    const mfCheck = verifyMultiSlicer3mf(mfBytes, previewVol, [256, 256]);
+    assert.equal(mfCheck.ok, true, mfCheck.warning);
   });
 
   it("keeps revolved hollow vases hollow in both Manifold preview and OpenCASCADE B-Rep STEP, with volume guard", async () => {

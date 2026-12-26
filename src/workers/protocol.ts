@@ -238,6 +238,8 @@ export interface StepExportResponse {
   error?: string;
   bytes?: Uint8Array;
   solidCount?: number;
+  /** Non-fatal geometry fallback notes (e.g. "Fillet R4 mm on Cover failed — kept straight edges"). */
+  warnings?: string[];
 }
 
 export type KernelWorkerRequest =
@@ -272,7 +274,10 @@ export interface CustomPrimitiveSpec {
     | "spur_gear"
     | "pcb_standoff"
     | "vent_grille"
-    | "bolt_pattern";
+    | "bolt_pattern"
+    | "helical_thread"
+    | "snap_clip"
+    | "hinge_joint";
   operation?: "add" | "subtract" | "intersect";
   /** Optional shared group id for "add" primitives that belong to one monolithic 3D-printed body. */
   partGroup?: string;
@@ -304,6 +309,20 @@ export interface CustomPrimitiveSpec {
   holeCount?: number;
   holeDiameter?: number;
   patternMode?: "rect" | "circle";
+  /** Helical thread pitch in mm for `helical_thread`. */
+  pitchMm?: number;
+  /** Cantilever hook overhang in mm for `snap_clip`. */
+  hookOverhangMm?: number;
+  /** Pin running clearance in mm for `hinge_joint` (default 0.35 mm). */
+  clearanceMm?: number;
+  /** Optional uniform-wall hollow shell thickness in mm (OpenCASCADE B-Rep & Manifold). */
+  shellThicknessMm?: number;
+  /** Open face removed during shelling (default `"top"`). */
+  shellOpenFace?: "top" | "bottom" | "front" | "back" | "left" | "right";
+  /** Optional true 3D edge fillet radius in mm (falls back cleanly to straight edges if too large). */
+  filletMm?: number;
+  /** Optional true 3D edge chamfer distance in mm (falls back cleanly to straight edges if too large). */
+  chamferMm?: number;
   bevel?: number;
   colorHex: string;
   material?: MaterialKind;
@@ -431,6 +450,8 @@ export interface OverlapHit {
   isStatic: boolean;
   /** World-space interference volume `[x0, y0, z0, x1, y1, z1]` in mm. */
   regionMm: [number, number, number, number, number, number];
+  /** Exact boolean intersection volume in mm³ when computed via Manifold-3D. */
+  volumeMm3?: number;
   message: string;
 }
 

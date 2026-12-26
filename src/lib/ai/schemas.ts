@@ -94,6 +94,9 @@ export const CustomPrimitiveSchema = z.object({
     "pcb_standoff",
     "vent_grille",
     "bolt_pattern",
+    "helical_thread",
+    "snap_clip",
+    "hinge_joint",
   ]),
   operation: z
     .enum(["add", "subtract", "intersect"])
@@ -157,6 +160,13 @@ export const CustomPrimitiveSchema = z.object({
   holeCount: z.number().int().min(2).max(24).optional().describe("Number of holes for kind='bolt_pattern'."),
   holeDiameter: z.number().min(1).max(40).optional().describe("Hole diameter in mm for kind='bolt_pattern'."),
   patternMode: z.enum(["rect", "circle"]).optional().describe("'rect' (4-corner / grid) or 'circle' (bolt circle) for kind='bolt_pattern'."),
+  pitchMm: z.number().min(0.6).max(6).optional().describe("Thread pitch in mm for kind='helical_thread' (default 2.0 mm)."),
+  hookOverhangMm: z.number().min(0.4).max(8).optional().describe("Retention catch overhang in mm for kind='snap_clip' (default 1.6 mm)."),
+  clearanceMm: z.number().min(0.1).max(1.2).optional().describe("Pin clearance in mm for kind='hinge_joint' (default 0.35 mm)."),
+  shellThicknessMm: z.number().min(0.8).max(15).optional().describe("Uniform wall thickness in mm to hollow this solid open on shellOpenFace."),
+  shellOpenFace: z.enum(["top", "bottom", "front", "back", "left", "right"]).optional().describe("Which face to leave open when shellThicknessMm is set (default 'top')."),
+  filletMm: z.number().min(0.2).max(20).optional().describe("3D edge fillet radius in mm (applied via OpenCASCADE in STEP; falls back safely to straight edges if too large)."),
+  chamferMm: z.number().min(0.2).max(20).optional().describe("3D edge chamfer distance in mm."),
   bevel: z.number().optional(),
   colorHex: z.string(),
   material: z

@@ -17,6 +17,7 @@ import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import { buildBinaryStl, buildShopStlZip } from "@/lib/kernel/exporters/export-stl";
 import { buildMultiSlicer3mf } from "@/lib/kernel/exporters/export-3mf";
 import { buildStepAp242, downloadBinaryFile } from "@/lib/kernel/exporters/export-step";
+import { verifyBinaryStl, verifyMultiSlicer3mf, verifyStepBytes } from "@/lib/kernel/exporters/verify-export";
 import { getCadKernelSupervisor } from "@/lib/kernel/supervisor";
 import { SHOWCASE_ASSEMBLIES } from "@/lib/kernel/showcase-assemblies";
 import { buildCustomBuildPlan } from "@/lib/kernel/custom-metadata";
@@ -138,18 +139,34 @@ export function ExportMenu({
       return;
     }
 
+    const partVolMap = new Map(parts.map((p) => [p.partId, p.volumeMm3]));
+    const expectedVolumeMm3 = exportInstances.reduce(
+      (acc, inst) => acc + (partVolMap.get(inst.partId) ?? 0),
+      0,
+    );
+
     try {
       if (fmt === "3mf") {
         const bytes = buildMultiSlicer3mf(projectTitle, parts, exportInstances, {
           bedSizeMm: printerBedMm,
           printerName: selectedPrinter,
         });
+        const check = verifyMultiSlicer3mf(bytes, expectedVolumeMm3, printerBedMm);
         downloadBinaryFile(bytes, `${slug}.3mf`, "application/vnd.ms-package.3dmanufacturing-3dmodel+xml");
-        showToast(`Exported ${slug}.3mf (${(bytes.byteLength / 1024).toFixed(0)} KB · Bambu/Orca/Prusa/Cura)`);
+        showToast(
+          check.ok
+            ? `Exported ${slug}.3mf (${(bytes.byteLength / 1024).toFixed(0)} KB · ${check.plateCount ?? 1} plate${(check.plateCount ?? 1) === 1 ? "" : "s"} · verified)`
+            : `Exported ${slug}.3mf — ⚠︎ ${check.warning}`,
+        );
       } else if (fmt === "stl") {
         const bytes = buildBinaryStl(parts, exportInstances, { units: unitSystem });
+        const check = verifyBinaryStl(bytes, expectedVolumeMm3, unitSystem === "imperial" ? 25.4 : 1);
         downloadBinaryFile(bytes, `${slug}.stl`, "model/stl");
-        showToast(`Exported ${slug}.stl (${(bytes.byteLength / 1024).toFixed(0)} KB)`);
+        showToast(
+          check.ok
+            ? `Exported ${slug}.stl (${(bytes.byteLength / 1024).toFixed(0)} KB · ${check.volumeCm3} cm³ verified)`
+            : `Exported ${slug}.stl — ⚠︎ ${check.warning}`,
+        );
       } else if (fmt === "shop_zip") {
         const bom =
           assemblyId !== "custom"
@@ -164,32 +181,39 @@ export function ExportMenu({
         // watertight shared-edge faceted AP242 STEP for mesh-only or procedural assemblies.
         if (customSpec && !onlyPartIds) {
           showToast("Exporting analytic B-Rep STEP via OpenCASCADE…");
-          const partVolMap = new Map(parts.map((p) => [p.partId, p.volumeMm3]));
-          const expectedVolumeMm3 = exportInstances.reduce(
-            (acc, inst) => acc + (partVolMap.get(inst.partId) ?? 0),
-            0,
-          );
           void getCadKernelSupervisor()
             .exportAnalyticStep({ customSpec, params, expectedVolumeMm3 })
             .then((res) => {
               if (res.ok && res.bytes && res.bytes.byteLength > 0) {
+                const check = verifyStepBytes(res.bytes);
                 downloadBinaryFile(res.bytes, `${slug}.step`, "application/step");
+                const warnNote = res.warnings?.length ? ` · ⚠︎ ${res.warnings[0]}` : "";
                 showToast(
-                  `Exported ${slug}.step (OpenCASCADE analytic B-Rep · ${(res.bytes.byteLength / 1024).toFixed(0)} KB)`,
+                  check.ok
+                    ? `Exported ${slug}.step (OpenCASCADE B-Rep · ${(res.bytes.byteLength / 1024).toFixed(0)} KB · verified${warnNote})`
+                    : `Exported ${slug}.step — ⚠︎ ${check.warning}`,
                 );
               } else {
                 const bytes = buildStepAp242(projectTitle, parts, exportInstances);
+                const check = verifyStepBytes(bytes);
                 downloadBinaryFile(bytes, `${slug}.step`, "application/step");
                 showToast(
-                  `Exported ${slug}.step (AP242 watertight solid · ${(bytes.byteLength / 1024).toFixed(0)} KB)`,
+                  check.ok
+                    ? `Exported ${slug}.step (AP242 watertight solid · ${(bytes.byteLength / 1024).toFixed(0)} KB · ${check.solidCount} solid${check.solidCount === 1 ? "" : "s"} verified)`
+                    : `Exported ${slug}.step — ⚠︎ ${check.warning}`,
                 );
               }
             });
           return;
         }
         const bytes = buildStepAp242(projectTitle, parts, exportInstances);
+        const check = verifyStepBytes(bytes);
         downloadBinaryFile(bytes, `${slug}.step`, "application/step");
-        showToast(`Exported ${slug}.step (AP242 faceted solid · ${(bytes.byteLength / 1024).toFixed(0)} KB)`);
+        showToast(
+          check.ok
+            ? `Exported ${slug}.step (AP242 faceted solid · ${(bytes.byteLength / 1024).toFixed(0)} KB · ${check.solidCount} solid${check.solidCount === 1 ? "" : "s"} verified)`
+            : `Exported ${slug}.step — ⚠︎ ${check.warning}`,
+        );
       }
     } catch (err) {
       showToast(`Export failed: ${err instanceof Error ? err.message : "unknown error"}`);

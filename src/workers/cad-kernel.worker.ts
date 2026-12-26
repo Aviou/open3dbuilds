@@ -335,7 +335,7 @@ async function handleStepExport(req: StepExportRequest): Promise<void> {
   try {
     const replicad = await ensureReplicad();
     if (!replicad) throw new Error("OpenCASCADE WASM unavailable.");
-    const { bytes, solidCount } = await exportCustomSpecToAnalyticStep(
+    const { bytes, solidCount, warnings } = await exportCustomSpecToAnalyticStep(
       replicad,
       req.customSpec,
       req.params,
@@ -347,6 +347,7 @@ async function handleStepExport(req: StepExportRequest): Promise<void> {
       ok: true,
       bytes,
       solidCount,
+      warnings,
     };
     self.postMessage(res, collectTransferables(res));
   } catch (err) {

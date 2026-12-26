@@ -10,6 +10,11 @@ import {
   computeOverallBBox,
   type ManifoldApi,
 } from "@/lib/kernel/dsl-runtime";
+import {
+  computeExactManifoldOverlap,
+  worldMeshToManifold,
+  type OverlapManifoldApi,
+} from "@/lib/kernel/overlap-exact";
 import { computeFeatureDigest } from "@/lib/importers/feature-digest";
 import { SHOWCASE_ASSEMBLIES } from "@/lib/kernel/showcase-assemblies";
 import { SHOWCASE_CARDS } from "@/lib/kernel/showcase-cards";
@@ -339,6 +344,64 @@ describe("Manifold-3D custom CSG kernel", () => {
     const g2 = run2.parts.find((p) => p.partId === "gear")!;
     assert.ok(Math.abs((p2.bbox[5] - p2.bbox[2]) - 20) < 0.2, `Expected live height 20 mm, got ${p2.bbox[5] - p2.bbox[2]}`);
     assert.equal(g2, g1, "Unchanged gear part should be reused verbatim from per-part DAG cache");
+  });
+
+  it("builds watertight helical_thread, snap_clip, hinge_joint, shelled boxes, and detects exact Manifold overlap volume", () => {
+    const mechSpec: CustomAssemblySpec = {
+      id: "mech-lib-v2",
+      title: "Mechanical Library V2",
+      description: "Thread, cantilever snap clip, barrel hinge joint, and uniform-wall shelled enclosure",
+      primitives: [
+        { id: "bolt", name: "M12 Thread", kind: "helical_thread", operation: "add", pitchMm: 2.0, position: [0, 0, 12], size: [12, 12, 24], colorHex: "#3e4652" },
+        { id: "clip", name: "Snap Clip", kind: "snap_clip", operation: "add", hookOverhangMm: 1.8, position: [40, 0, 10], size: [8, 18, 2.6], colorHex: "#c4694b" },
+        { id: "hinge", name: "Lid Hinge", kind: "hinge_joint", operation: "add", clearanceMm: 0.35, position: [80, 0, 10], size: [10, 22, 4.2], colorHex: "#e8e2d5" },
+        { id: "tray", name: "Shelled Tray", kind: "box", operation: "add", shellThicknessMm: 2.5, shellOpenFace: "top", position: [-60, 0, 10], size: [50, 40, 20], colorHex: "#2563eb" },
+      ],
+    };
+
+    const built = buildCustomAssembly(mechSpec, { scale: 1 }, {}, "standard", mApi);
+    assert.equal(built.parts.length, 4);
+    for (const part of built.parts) {
+      assert.equal(part.isWatertight, true, `${part.name} must be watertight`);
+      assert.ok(part.volumeMm3 > 100, `${part.name} has invalid volume ${part.volumeMm3}`);
+    }
+    // Shelled tray: outer 50*40*20 = 40,000 mm³, inner 45*35*17.5 = 27,562.5 mm³ -> wall ≈ 12,437.5 mm³
+    const tray = built.parts.find((p) => p.partId === "tray")!;
+    assert.ok(Math.abs(tray.volumeMm3 - 12437.5) < 400, `Expected shelled tray vol ~12,437 mm³, got ${tray.volumeMm3}`);
+
+    // Exact Manifold overlap: flush-touching boxes report NULL (0 mm³), overlapping boxes report exact 2000 mm³
+    const overlapApi = mApi as unknown as OverlapManifoldApi;
+    const boxSpec = (id: string, x: number): CustomAssemblySpec => ({
+      id,
+      title: id,
+      description: id,
+      primitives: [{ id, name: id, kind: "box", operation: "add", position: [x, 0, 10], size: [20, 20, 20], colorHex: "#cccccc" }],
+    });
+    const toWorld = (builtOne: ReturnType<typeof buildCustomAssembly>) => {
+      const p = builtOne.parts[0];
+      const m = builtOne.instances[0].matrix16;
+      const verts = new Float32Array(p.positions.length);
+      for (let i = 0; i < p.positions.length; i += 3) {
+        verts[i] = m[0] * p.positions[i] + m[4] * p.positions[i + 1] + m[8] * p.positions[i + 2] + m[12];
+        verts[i + 1] = m[1] * p.positions[i] + m[5] * p.positions[i + 1] + m[9] * p.positions[i + 2] + m[13];
+        verts[i + 2] = m[2] * p.positions[i] + m[6] * p.positions[i + 1] + m[10] * p.positions[i + 2] + m[14];
+      }
+      return worldMeshToManifold(overlapApi, { worldVerts: verts, indices: p.indices })!;
+    };
+    const mCenter = toWorld(buildCustomAssembly(boxSpec("a", 0), { scale: 1 }, {}, "standard", mApi));
+    const mFlush = toWorld(buildCustomAssembly(boxSpec("b", 20), { scale: 1 }, {}, "standard", mApi));
+    const mPenetrating = toWorld(buildCustomAssembly(boxSpec("c", 15), { scale: 1 }, {}, "standard", mApi));
+    try {
+      assert.equal(computeExactManifoldOverlap(mCenter, mFlush, 0.05), null, "Flush-touching faces must NOT report false overlap");
+      const hit = computeExactManifoldOverlap(mCenter, mPenetrating, 0.05);
+      assert.ok(hit !== null, "Penetrating 5x20x20 overlap must be detected");
+      assert.ok(Math.abs(hit.volumeMm3 - 2000) < 20, `Expected exact 2000 mm³ overlap, got ${hit.volumeMm3}`);
+      assert.ok(Math.abs(hit.depthMm - 5) < 0.2, `Expected 5 mm depth, got ${hit.depthMm}`);
+    } finally {
+      mCenter.delete();
+      mFlush.delete();
+      mPenetrating.delete();
+    }
   });
 });
 

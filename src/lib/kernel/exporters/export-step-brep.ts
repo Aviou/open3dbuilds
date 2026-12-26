@@ -45,12 +45,19 @@ interface ReplicadSketch {
   revolve(axis?: [number, number, number]): ReplicadShape;
 }
 
+interface FaceFinderLike {
+  inPlane(plane: string, origin?: number): FaceFinderLike;
+}
+
 interface ReplicadShape {
   rotate(angle: number, position?: [number, number, number], direction?: [number, number, number]): ReplicadShape;
   translate(x: number, y: number, z: number): ReplicadShape;
   cut(other: ReplicadShape): ReplicadShape;
   fuse(other: ReplicadShape): ReplicadShape;
   intersect(other: ReplicadShape): ReplicadShape;
+  shell?(thickness: number, finder: (f: FaceFinderLike) => FaceFinderLike): ReplicadShape;
+  fillet?(radius: number): ReplicadShape;
+  chamfer?(distance: number): ReplicadShape;
   mesh?(opts?: { tolerance?: number; angularTolerance?: number }): { vertices: number[]; triangles: number[] };
   delete?(): void;
 }
@@ -111,6 +118,7 @@ function buildReplicadPrimitive(
   prim: CustomPrimitiveSpec,
   scaleFactor: number,
   isBooleanTool: boolean,
+  warnings: string[],
 ): ReplicadShape | null {
   const sx = Math.max(0.5, (prim.size[0] || 20) * scaleFactor);
   const sy = Math.max(0.5, (prim.size[1] || 20) * scaleFactor);
@@ -204,6 +212,61 @@ function buildReplicadPrimitive(
 
   if (!shape) return null;
 
+  // Apply real OpenCASCADE uniform-wall shelling & 3D edge fillet/chamfer in local space
+  // with graceful fallback + clear diagnostic warnings if any feature fails geometrically.
+  if (!isBooleanTool && prim.shellThicknessMm && prim.shellThicknessMm > 0 && typeof shape.shell === "function") {
+    const t = Math.max(0.6, prim.shellThicknessMm * scaleFactor);
+    const face = prim.shellOpenFace ?? "top";
+    const planeSpec: Record<string, { plane: string; offset: number }> = {
+      top: { plane: "XY", offset: sz * 0.5 },
+      bottom: { plane: "XY", offset: -sz * 0.5 },
+      front: { plane: "XZ", offset: -sy * 0.5 },
+      back: { plane: "XZ", offset: sy * 0.5 },
+      right: { plane: "YZ", offset: sx * 0.5 },
+      left: { plane: "YZ", offset: -sx * 0.5 },
+    };
+    const target = planeSpec[face] ?? planeSpec.top;
+    try {
+      shape = shape.shell(-t, (f) => f.inPlane(target.plane, target.offset));
+    } catch {
+      warnings.push(`Shell (${t.toFixed(1)} mm) on "${prim.name}" failed in OpenCASCADE — kept solid body.`);
+    }
+  }
+
+  const rawFillet = shape.fillet;
+  const rawChamfer = shape.chamfer;
+  if (!isBooleanTool && prim.filletMm && prim.filletMm > 0 && typeof rawFillet === "function") {
+    const filletFn = rawFillet.bind(shape);
+    const maxSafeR = prim.shellThicknessMm
+      ? Math.min(prim.shellThicknessMm * scaleFactor * 0.42, Math.min(sx, sy, sz) * 0.25)
+      : Math.min(sx, sy, sz) * 0.42;
+    const reqR = prim.filletMm * scaleFactor;
+    const tryR = Math.min(reqR, maxSafeR);
+    if (tryR >= 0.15) {
+      try {
+        shape = filletFn(tryR);
+      } catch {
+        try {
+          shape = filletFn(Math.max(0.15, tryR * 0.5));
+          warnings.push(`Fillet R${reqR.toFixed(1)} mm on "${prim.name}" reduced to R${(tryR * 0.5).toFixed(1)} mm.`);
+        } catch {
+          warnings.push(`Fillet R${reqR.toFixed(1)} mm on "${prim.name}" could not be applied — kept straight edges.`);
+        }
+      }
+    }
+  } else if (!isBooleanTool && prim.chamferMm && prim.chamferMm > 0 && typeof rawChamfer === "function") {
+    const chamferFn = rawChamfer.bind(shape);
+    const reqC = prim.chamferMm * scaleFactor;
+    const tryC = Math.min(reqC, Math.min(sx, sy, sz) * 0.35);
+    if (tryC >= 0.15) {
+      try {
+        shape = chamferFn(tryC);
+      } catch {
+        warnings.push(`Chamfer ${reqC.toFixed(1)} mm on "${prim.name}" could not be applied — kept straight edges.`);
+      }
+    }
+  }
+
   const [rx, ry, rz] = prim.rotationDeg ?? [0, 0, 0];
   if (rx !== 0) shape = shape.rotate(rx, [0, 0, 0], [1, 0, 0]);
   if (ry !== 0) shape = shape.rotate(ry, [0, 0, 0], [0, 1, 0]);
@@ -230,8 +293,9 @@ export async function exportCustomSpecToAnalyticStep(
   spec: CustomAssemblySpec,
   params: Record<string, number>,
   expectedVolumeMm3?: number,
-): Promise<{ bytes: Uint8Array; solidCount: number; volumeMm3?: number }> {
+): Promise<{ bytes: Uint8Array; solidCount: number; volumeMm3?: number; warnings: string[] }> {
   const scaleFactor = params.scale ?? 1.0;
+  const warnings: string[] = [];
 
   const expanded = expandCustomSpec(spec, params);
   const addPrims = expanded.filter((p) => !p.operation || p.operation === "add");
@@ -241,7 +305,7 @@ export async function exportCustomSpecToAnalyticStep(
 
   const toolShapes = boolPrims.map((bp) => ({
     prim: bp,
-    shape: buildReplicadPrimitive(replicad, bp, scaleFactor, true),
+    shape: buildReplicadPrimitive(replicad, bp, scaleFactor, true, warnings),
   }));
 
   const exportConfigs: Array<{ shape: ReplicadShape; name: string; color?: string }> = [];
@@ -282,7 +346,7 @@ export async function exportCustomSpecToAnalyticStep(
 
     let solid: ReplicadShape | null = null;
     for (const prim of group.primitives) {
-      let partShape = buildReplicadPrimitive(replicad, prim, scaleFactor, false);
+      let partShape = buildReplicadPrimitive(replicad, prim, scaleFactor, false, warnings);
       if (!partShape) continue;
       for (const tool of primTools.get(prim.id) ?? []) {
         if (!tool.shape) continue;
@@ -350,5 +414,6 @@ export async function exportCustomSpecToAnalyticStep(
     bytes,
     solidCount: exportConfigs.length,
     volumeMm3: allVolumesMeasured ? measuredTotalVolMm3 : undefined,
+    warnings,
   };
 }

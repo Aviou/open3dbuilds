@@ -9,6 +9,48 @@
 
 import type { OverlapCheckRequest, OverlapCheckResponse, OverlapHit } from "./protocol";
 import { assemblyMotionPose, isDeclaredMate } from "@/lib/kernel/assembly-motion";
+import {
+  computeExactManifoldOverlap,
+  worldMeshToManifold,
+  type OverlapManifoldApi,
+  type OverlapManifoldSolid,
+} from "@/lib/kernel/overlap-exact";
+
+const WASM_CDN_URL = "https://cdn.jsdelivr.net/npm/manifold-3d@3.5.5/manifold.wasm";
+const WASM_LOCAL_URL = "/wasm/manifold.wasm";
+
+let overlapManifoldApi: OverlapManifoldApi | null = null;
+let overlapManifoldLoading: Promise<OverlapManifoldApi | null> | null = null;
+
+async function ensureOverlapManifold(): Promise<OverlapManifoldApi | null> {
+  if (overlapManifoldApi) return overlapManifoldApi;
+  if (overlapManifoldLoading) return overlapManifoldLoading;
+  overlapManifoldLoading = (async () => {
+    try {
+      const mod = await import("manifold-3d");
+      const factory = (mod as unknown as {
+        default: (opts: { locateFile: () => string }) => Promise<OverlapManifoldApi & { setup?: () => void }>;
+      }).default;
+      const host = typeof self !== "undefined" && self.location ? self.location.hostname : "";
+      const isLocal = host === "localhost" || host === "127.0.0.1" || host === "[::1]";
+      const candidates = isLocal ? [WASM_LOCAL_URL] : [WASM_CDN_URL, WASM_LOCAL_URL];
+      for (const url of candidates) {
+        try {
+          const wasm = await factory({ locateFile: () => url });
+          if (typeof wasm.setup === "function") wasm.setup();
+          overlapManifoldApi = wasm;
+          return overlapManifoldApi;
+        } catch {
+          // try next candidate
+        }
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  })();
+  return overlapManifoldLoading;
+}
 
 const SKEW_ANGLE = 5 / 59.5; // Spec 07 Opt 7 anti-degeneracy ray-grid skew
 const COS_S = Math.cos(SKEW_ANGLE);
@@ -209,11 +251,12 @@ function checkPairOverlap(
   return { depthMm: Number(maxDepth.toFixed(2)), atMm: bestAt, regionMm };
 }
 
-self.onmessage = (event: MessageEvent<OverlapCheckRequest>) => {
+self.onmessage = async (event: MessageEvent<OverlapCheckRequest>) => {
   const req = event.data;
   if (!req || req.type !== "check_overlap") return;
   const t0 = performance.now();
   const toleranceMm = req.toleranceMm ?? DEFAULT_TOLERANCE_MM;
+  const mApi = await ensureOverlapManifold();
 
   // Motion-sweep keyframes drive the pose list; `sweepPoses` stays supported as a uniform
   // subdivision so existing callers keep working unchanged.
@@ -260,31 +303,61 @@ self.onmessage = (event: MessageEvent<OverlapCheckRequest>) => {
       };
     });
 
-    for (let i = 0; i < bodies.length; i++) {
-      for (let j = i + 1; j < bodies.length; j++) {
-        const box = intersectBBoxes(bodies[i].bbox, bodies[j].bbox);
-        if (!box) continue;
-        // A designed joint — a pin in its bore, a screw in its nut, a snap-in mount seated
-        // in its host — is shared space on purpose and is not an interference.
-        if (declaredMate(bodies[i].bodyId, bodies[j].bodyId)) continue;
+    // Lazily convert only AABB-overlapping bodies into Manifold solids for exact intersection volume
+    const poseManifolds = new Map<number, OverlapManifoldSolid | null>();
+    const getPoseManifold = (idx: number): OverlapManifoldSolid | null => {
+      if (!mApi) return null;
+      if (poseManifolds.has(idx)) return poseManifolds.get(idx) ?? null;
+      const solid = worldMeshToManifold(mApi, bodies[idx]);
+      poseManifolds.set(idx, solid);
+      return solid;
+    };
 
-        const overlap = checkPairOverlap(bodies[i], bodies[j], box, toleranceMm);
-        if (overlap) {
-          hits.push({
-            bodyA: bodies[i].bodyId,
-            bodyB: bodies[j].bodyId,
-            depthMm: overlap.depthMm,
-            atMm: overlap.atMm,
-            poseIndex: poseIdx,
-            t: Number(frac.toFixed(3)),
-            isStatic: poseIdx === 0,
-            regionMm: overlap.regionMm,
-            message: `${bodies[i].name} & ${bodies[j].name} interfere by ${overlap.depthMm} mm at [${overlap.atMm.join(", ")}] mm (motion t = ${frac.toFixed(2)}).`,
-          });
-          if (hits.length >= 6) break;
+    try {
+      for (let i = 0; i < bodies.length; i++) {
+        for (let j = i + 1; j < bodies.length; j++) {
+          const box = intersectBBoxes(bodies[i].bbox, bodies[j].bbox);
+          if (!box) continue;
+          // A designed joint — a pin in its bore, a screw in its nut, a snap-in mount seated
+          // in its host — is shared space on purpose and is not an interference.
+          if (declaredMate(bodies[i].bodyId, bodies[j].bodyId)) continue;
+
+          const mA = getPoseManifold(i);
+          const mB = getPoseManifold(j);
+          const exact = mA && mB ? computeExactManifoldOverlap(mA, mB, toleranceMm) : null;
+          const overlap = mA && mB ? exact : checkPairOverlap(bodies[i], bodies[j], box, toleranceMm);
+
+          if (overlap) {
+            const volMm3 = exact?.volumeMm3;
+            hits.push({
+              bodyA: bodies[i].bodyId,
+              bodyB: bodies[j].bodyId,
+              depthMm: overlap.depthMm,
+              atMm: overlap.atMm,
+              poseIndex: poseIdx,
+              t: Number(frac.toFixed(3)),
+              isStatic: poseIdx === 0,
+              regionMm: overlap.regionMm,
+              volumeMm3: volMm3,
+              message: volMm3
+                ? `${bodies[i].name} & ${bodies[j].name} interfere by ${volMm3} mm³ (${overlap.depthMm} mm) at [${overlap.atMm.join(", ")}] mm (t = ${frac.toFixed(2)}).`
+                : `${bodies[i].name} & ${bodies[j].name} interfere by ${overlap.depthMm} mm at [${overlap.atMm.join(", ")}] mm (motion t = ${frac.toFixed(2)}).`,
+            });
+            if (hits.length >= 6) break;
+          }
+        }
+        if (hits.length >= 6) break;
+      }
+    } finally {
+      for (const s of poseManifolds.values()) {
+        if (s) {
+          try {
+            s.delete();
+          } catch {
+            // ignore
+          }
         }
       }
-      if (hits.length >= 6) break;
     }
     if (hits.length >= 6) break;
   }

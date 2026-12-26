@@ -17,7 +17,11 @@ export const SHARED_ENGINEERING_CHARTER = `You are part of the open3dbuilds para
      • \`kind: "spur_gear"\` (\`teeth\`, \`moduleMm\`, \`boreDiameter\`, \`backlashMm\`) for real meshing involute spur gears;
      • \`kind: "pcb_standoff"\` (\`size: [outerDia, boreDia, height]\`) for hollow PCB mounting bosses;
      • \`kind: "bolt_pattern"\` (\`operation: "subtract"\`, \`holeCount\`, \`holeDiameter\`, \`patternMode: "rect" | "circle"\`, \`size: [spanX_or_bcd, spanY, heightZ]\`) for exact mounting hole patterns;
-     • \`kind: "vent_grille"\` (\`operation: "subtract"\`, \`slotCount\`, \`slotWidth\`, \`size: [spanX, spanY, cutDepthZ]\`) for parallel cooling/fan vent slots.
+     • \`kind: "vent_grille"\` (\`operation: "subtract"\`, \`slotCount\`, \`slotWidth\`, \`size: [spanX, spanY, cutDepthZ]\`) for parallel cooling/fan vent slots;
+     • \`kind: "helical_thread"\` (\`size: [majorDia, majorDia, lengthZ]\`, \`pitchMm\`) for printable screw threads or internal threaded cutouts;
+     • \`kind: "snap_clip"\` (\`size: [widthX, armLengthY, armThicknessZ]\`, \`hookOverhangMm\`) for cantilevered snap-fit clips with lead-in ramps;
+     • \`kind: "hinge_joint"\` (\`size: [knuckleOuterDia, totalWidthY, pinDia]\`, \`clearanceMm\`) for barrel hinge knuckles with exact pin bores.
+   - SHELLING & EDGE FINISHING: Use \`shellThicknessMm\` + \`shellOpenFace\` (\`"top" | "bottom" | "front" | "back" | "left" | "right"\`) to hollow boxes/cylinders into uniform-wall enclosures cleanly, and \`filletMm\` / \`chamferMm\` for smooth 3D edge finishing (OpenCASCADE B-Rep STEP exports real cylindrical fillets and falls back safely to straight edges with a warning if a radius is too large).
 5. PRINTABILITY FIRST: Aim for 0.2-0.4 mm FDM clearance fits, flat print-bed faces, <= 60 deg overhangs, and zero unintended internal closed cavities.`;
 
 export const ORCHESTRATOR_PROMPT = `${SHARED_ENGINEERING_CHARTER}

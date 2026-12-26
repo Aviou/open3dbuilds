@@ -638,6 +638,93 @@ export function expandCustomSpec(
         continue;
       }
 
+      if (inst.kind === "snap_clip") {
+        // Cantilever snap-fit arm with tapered beam, 90° retention catch, and 30° lead-in ramp.
+        // Profile is defined in local XY (arm along +X, catch along +Y) extruded along Z = width,
+        // then rotated so user `size = [widthX, armLengthY, armThicknessZ]` aligns naturally!
+        const width = Math.max(3, inst.size[0] || 8);
+        const armLen = Math.max(8, inst.size[1] || 18);
+        const baseT = Math.max(1.2, inst.size[2] || 2.4);
+        const tipT = Math.max(0.9, baseT * 0.72);
+        const hook = Math.max(0.5, Math.min(baseT * 2.2, inst.hookOverhangMm ?? 1.6));
+        const catchLen = Math.min(armLen * 0.28, Math.max(2.2, hook * 1.8));
+        const halfL = armLen * 0.5;
+        const halfT = baseT * 0.5;
+        // 2D side-profile in XY (X = arm length, Y = beam thickness + catch protrusion)
+        const profile2d: Array<[number, number]> = [
+          [-halfL, -halfT],
+          [halfL, -halfT],
+          [halfL, -halfT + tipT],
+          [halfL - catchLen, -halfT + tipT + hook],
+          [halfL - catchLen - 0.8, -halfT + tipT + hook],
+          [halfL - catchLen - 0.8, -halfT + tipT],
+          [-halfL, halfT],
+        ];
+        expanded.push({
+          ...inst,
+          kind: "extrude_polygon",
+          operation: inst.operation ?? "add",
+          size: [armLen, baseT + hook, width],
+          profile2d,
+          // Rotate local XY profile so extrusion Z becomes width along X and arm extends along +Y
+          rotationDeg: [rot[0] + 90, rot[1], rot[2] + 90],
+        });
+        continue;
+      }
+
+      if (inst.kind === "hinge_joint") {
+        // Barrel hinge knuckle + integrated mounting leaf + concentric through-pin bore.
+        // size = [knuckleOuterDia, barrelLengthY, pinDia]
+        const outerDia = Math.max(5, inst.size[0] || 10);
+        const length = Math.max(6, inst.size[1] || 20);
+        const clearance = Math.max(0.15, Math.min(1.0, inst.clearanceMm ?? 0.35));
+        const pinDia = Math.max(1.8, Math.min(outerDia - 2.4, inst.size[2] || outerDia * 0.44));
+        const boreDia = Math.min(outerDia - 1.6, pinDia + clearance * 2);
+        const barrelId = `${inst.id}__barrel`;
+        const leafId = `${inst.id}__leaf`;
+        const groupTag = inst.partGroup || inst.id;
+        // Horizontal knuckle barrel along Y (rotate cylinder +90° around X)
+        expanded.push({
+          ...inst,
+          id: barrelId,
+          partGroup: groupTag,
+          kind: "cylinder",
+          operation: "add",
+          position: [px, py, pz],
+          rotationDeg: [rot[0] + 90, rot[1], rot[2]],
+          size: [outerDia, outerDia, length],
+        });
+        // Integrated tangential mounting leaf extending -X so the barrel attaches solidly to a wall/lid
+        const leafLen = outerDia * 0.85;
+        const leafThick = Math.max(2, outerDia * 0.38);
+        const m = makeTransformMatrix16(px, py, pz, rot[0], rot[1], rot[2]);
+        const lx = -outerDia * 0.45;
+        expanded.push({
+          ...inst,
+          id: leafId,
+          name: `${inst.name} Leaf`,
+          partGroup: groupTag,
+          kind: "box",
+          operation: "add",
+          position: [m[0] * lx + m[12], m[1] * lx + m[13], m[2] * lx + m[14]],
+          rotationDeg: rot,
+          size: [leafLen, length * 0.92, leafThick],
+        });
+        // Concentric hinge pin bore cut along Y through the barrel
+        expanded.push({
+          id: `${inst.id}__pin_bore`,
+          name: `${inst.name} Pin Bore`,
+          kind: "cylinder",
+          operation: "subtract",
+          targetIds: [barrelId, leafId],
+          position: [px, py, pz],
+          rotationDeg: [rot[0] + 90, rot[1], rot[2]],
+          size: [boreDia, boreDia, length + 3],
+          colorHex: "#000000",
+        });
+        continue;
+      }
+
       expanded.push(inst);
     }
   }

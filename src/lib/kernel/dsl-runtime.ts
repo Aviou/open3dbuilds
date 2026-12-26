@@ -1889,6 +1889,17 @@ function buildCenteredPrimitiveRaw(
   isSubtractor: boolean,
   scaleFactor = 1,
 ): RawMesh {
+  if (prim.kind === "helical_thread") {
+    const rMajor = Math.max(1.5, sx * 0.5);
+    const pitch = Math.max(0.6, Math.min(6, (prim.pitchMm ?? 2.0) * scaleFactor));
+    const depth = Math.min(rMajor * 0.35, pitch * 0.52);
+    return transformRaw(
+      makeHelicalThreadShaft(rMajor, depth, pitch, sz, Math.min(48, Math.max(28, segs)), 6),
+      0,
+      0,
+      -sz * 0.5,
+    );
+  }
   if (prim.kind === "spur_gear") {
     const teeth = Math.max(6, Math.min(96, Math.round(prim.teeth ?? 18)));
     const mod = Math.max(0.4, Math.min(8, (prim.moduleMm ?? Math.max(0.8, sx / (teeth + 2))) * scaleFactor));
@@ -1979,7 +1990,8 @@ function buildCenteredPrimitiveRaw(
     return makeSculptedManeRing(innerR, outerR, tubeD, 0, segs, 16);
   }
   if (prim.kind === "box") {
-    const bevel = isSubtractor ? 0 : Math.min(prim.bevel ?? 0, sx * 0.2, sy * 0.2, sz * 0.2);
+    const rawBevel = prim.bevel ?? prim.chamferMm ?? prim.filletMm ?? 0;
+    const bevel = isSubtractor ? 0 : Math.min(rawBevel, sx * 0.2, sy * 0.2, sz * 0.2);
     return transformRaw(
       makeChamferedBox(sx, sy, sz, bevel, bevel * 0.4, bevel * 0.2, bevel > 0.2 ? 4 : 1),
       0,
@@ -1988,7 +2000,8 @@ function buildCenteredPrimitiveRaw(
     );
   }
   // rounded_box / sdf_gyroid default
-  const cornerR = isSubtractor ? 0 : Math.min(prim.bevel ?? 3, sx * 0.35, sy * 0.35);
+  const rawCorner = prim.bevel ?? prim.filletMm ?? prim.chamferMm ?? 3;
+  const cornerR = isSubtractor ? 0 : Math.min(rawCorner, sx * 0.35, sy * 0.35);
   const topBevel = isSubtractor ? 0 : Math.min(1.2, sz * 0.18, sx * 0.15, sy * 0.15);
   const botBevel = isSubtractor ? 0 : Math.min(0.6, sz * 0.15, sx * 0.15, sy * 0.15);
   return transformRaw(
@@ -2066,7 +2079,8 @@ function buildWorldManifoldForPrim(
   let local: ManifoldObj | null = null;
 
   try {
-    if (prim.kind === "cylinder" && (isSubtractor || !prim.bevel)) {
+    const hasEdgeFinish = Boolean(!isSubtractor && (prim.bevel || prim.filletMm || prim.chamferMm));
+    if (prim.kind === "cylinder" && (isSubtractor || !hasEdgeFinish)) {
       let cyl = Manifold.cylinder(sz, sx * 0.5, sx * 0.5, segs, true);
       if (Math.abs(sy - sx) > 0.1 && typeof cyl.scale === "function") {
         const scaled = cyl.scale([1, sy / Math.max(0.1, sx), 1]);
@@ -2090,7 +2104,7 @@ function buildWorldManifoldForPrim(
         sph = scaled;
       }
       local = sph;
-    } else if (prim.kind === "box" && (isSubtractor || !prim.bevel)) {
+    } else if (prim.kind === "box" && (isSubtractor || !hasEdgeFinish)) {
       local = Manifold.cube([sx, sy, sz], true);
     } else {
       const raw = buildCenteredPrimitiveRaw(prim, sx, sy, sz, segs, isSubtractor, scaleFactor);
@@ -2100,6 +2114,50 @@ function buildWorldManifoldForPrim(
           prim.kind === "cylinder"
             ? Manifold.cylinder(sz, sx * 0.5, sx * 0.5, segs, true)
             : Manifold.cube([sx, sy, sz], true);
+      }
+    }
+
+    // Apply uniform-wall shelling in local centered coordinates before world transform
+    if (!isSubtractor && prim.shellThicknessMm && prim.shellThicknessMm > 0) {
+      const t = Math.max(0.6, prim.shellThicknessMm * scaleFactor);
+      const face = prim.shellOpenFace ?? "top";
+      const minWallSpan = Math.min(sx, sy, sz);
+      if (t * 2 < minWallSpan - 0.6) {
+        const over = 2.0; // extend past open face so no zero-thickness skin remains
+        let cx = 0, cy = 0, cz = 0;
+        let ix = sx - 2 * t;
+        let iy = sy - 2 * t;
+        let iz = sz - 2 * t;
+        if (face === "top") { iz = sz - t + over; cz = (t + over) * 0.5; }
+        else if (face === "bottom") { iz = sz - t + over; cz = -(t + over) * 0.5; }
+        else if (face === "front") { iy = sy - t + over; cy = -(t + over) * 0.5; }
+        else if (face === "back") { iy = sy - t + over; cy = (t + over) * 0.5; }
+        else if (face === "right") { ix = sx - t + over; cx = (t + over) * 0.5; }
+        else if (face === "left") { ix = sx - t + over; cx = -(t + over) * 0.5; }
+
+        let cutter: ManifoldObj | null = null;
+        if (prim.kind === "cylinder") {
+          cutter = Manifold.cylinder(iz, ix * 0.5, ix * 0.5, segs, true);
+        } else if (prim.kind === "cone") {
+          const rBot = Math.max(0.4, sx * 0.5 - t);
+          const rawTopDia = prim.size[1] ?? sx * 0.5;
+          const rTop = Math.max(0.4, (Math.abs(rawTopDia - (prim.size[0] || sx)) < 0.01 ? sx * 0.25 : rawTopDia * scaleFactor * 0.5) - t);
+          cutter = Manifold.cylinder(iz, rBot, rTop, segs, true);
+        } else {
+          cutter = Manifold.cube([Math.max(0.4, ix), Math.max(0.4, iy), Math.max(0.4, iz)], true);
+        }
+        if (cutter) {
+          const shifted = cutter.translate([cx, cy, cz]);
+          cutter.delete();
+          const hollowed = local.subtract(shifted);
+          shifted.delete();
+          if (!hollowed.isEmpty?.()) {
+            local.delete();
+            local = hollowed;
+          } else {
+            hollowed.delete();
+          }
+        }
       }
     }
 
@@ -2218,7 +2276,8 @@ export function buildCustomAssembly(
         if (targeted) matchingBoolIndices.push(sIdx);
       }
 
-      const needsManifold = (!isSingle || matchingBoolIndices.length > 0) && Boolean(manifoldApi);
+      const hasShellModifier = group.primitives.some((p) => Boolean(p.shellThicknessMm && p.shellThicknessMm > 0));
+      const needsManifold = (!isSingle || hasShellModifier || matchingBoolIndices.length > 0) && Boolean(manifoldApi);
       const cacheKey = partCache
         ? `cpart:${fnv1a32(
             JSON.stringify({
