@@ -10,6 +10,7 @@ import {
   groupAdditivePrimitives,
   isPrimitiveScopedBoolean,
 } from "@/lib/kernel/custom-grouping";
+import { involuteGearLoop } from "@/lib/kernel/dsl-runtime";
 
 // Minimal structural typing for Replicad so this module stays decoupled from global OC state
 // and can be called from both the CAD kernel Web Worker and automated Node tests.
@@ -200,14 +201,34 @@ function buildReplicadPrimitive(
       if (!drawing) return null;
       shape = drawing.sketchOnPlane("XZ").revolve([0, 0, 1]);
     }
+  } else if (prim.kind === "spur_gear") {
+    const teeth = Math.max(6, Math.min(96, Math.round(prim.teeth ?? 18)));
+    const mod = Math.max(0.4, Math.min(8, (prim.moduleMm ?? Math.max(0.8, sx / (teeth + 2))) * scaleFactor));
+    const backlash = Math.max(0.05, Math.min(1.0, (prim.backlashMm ?? 0.3) * scaleFactor));
+    const gearLoop = involuteGearLoop(teeth, mod, backlash, false, 3);
+    const gearDrawing = drawClosedPolygon(replicad, gearLoop);
+    if (!gearDrawing) return null;
+    shape = gearDrawing.sketchOnPlane("XY", -sz * 0.5).extrude(sz);
+    const rootR = (mod * teeth) * 0.5 - mod * 1.25;
+    const rawBoreR = ((prim.boreDiameter ?? Math.max(3, rootR * 0.7)) * scaleFactor) * 0.5;
+    const boreR = Math.max(0.8, Math.min(rootR * 0.78, rawBoreR));
+    if (boreR >= 0.4) {
+      const bore = replicad.makeCylinder(boreR, sz + 2, [0, 0, -(sz + 2) * 0.5], [0, 0, 1]);
+      shape = shape.cut(bore);
+    }
   } else if (prim.kind === "rounded_box" && !isBooleanTool) {
     const r = Math.min(prim.bevel ?? 3, sx * 0.35, sy * 0.35);
     shape =
       r > 0.2
         ? replicad.drawRoundedRectangle(sx, sy, r).sketchOnPlane("XY", -sz * 0.5).extrude(sz)
         : replicad.makeBox([-sx * 0.5, -sy * 0.5, -sz * 0.5], [sx * 0.5, sy * 0.5, sz * 0.5]);
-  } else {
+  } else if (prim.kind === "box" || prim.kind === "rounded_box") {
     shape = replicad.makeBox([-sx * 0.5, -sy * 0.5, -sz * 0.5], [sx * 0.5, sy * 0.5, sz * 0.5]);
+  } else {
+    // Never silently replace unsupported procedural-only kinds (e.g. helical_thread, sdf_gyroid)
+    // with a solid cube — return null so the exporter cleanly falls back to exact faceted STEP!
+    warnings.push(`Primitive "${prim.name}" (${prim.kind}) uses faceted mesh STEP fallback rather than analytic B-Rep.`);
+    return null;
   }
 
   if (!shape) return null;

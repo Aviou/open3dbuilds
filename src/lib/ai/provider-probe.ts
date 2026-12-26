@@ -24,6 +24,70 @@ function ipv4Octets(host: string): number[] | null {
 }
 
 /**
+ * Checks whether a literal IPv4 or IPv6 address (including IPv4-mapped IPv6 like
+ * `::ffff:127.0.0.1` or `::ffff:7f00:1`, loopback `::1`, unspecified `::`, ULA `fc00::/7`,
+ * link-local `fe80::/10`, multicast `ff00::/8`) belongs to a private/non-routable range.
+ * Returns a human-readable rejection label, or `null` if publicly routable.
+ */
+export function classifyPrivateIpAddress(rawIp: string): string | null {
+  const ip = rawIp.trim().toLowerCase().replace(/^\[|\]$/g, "").split("%")[0];
+  if (!ip) return "empty IP address";
+
+  const v4 = ipv4Octets(ip);
+  if (v4) {
+    for (const range of PRIVATE_V4) {
+      if (range.test(v4)) return range.label;
+    }
+    if (v4[0] >= 224) return "multicast/reserved IPv4";
+    return null;
+  }
+
+  // IPv6 checks
+  if (!ip.includes(":")) return null;
+  if (ip === "::" || ip === "::1" || /^0+(:0+)*(:0*1)?$/.test(ip)) {
+    return "IPv6 loopback/unspecified";
+  }
+
+  // IPv4-mapped IPv6 in dotted form: ::ffff:127.0.0.1 or 0:0:0:0:0:ffff:127.0.0.1
+  const mappedDotted = /(?:^|:)ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(ip);
+  if (mappedDotted) {
+    return classifyPrivateIpAddress(mappedDotted[1]) ?? "IPv4-mapped IPv6";
+  }
+
+  // IPv4-mapped IPv6 in normalized hex form (what Node's URL parser produces!): ::ffff:7f00:1
+  const mappedHex = /(?:^|:)ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(ip);
+  if (mappedHex) {
+    const hi = parseInt(mappedHex[1], 16);
+    const lo = parseInt(mappedHex[2], 16);
+    const octs = [(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff];
+    for (const range of PRIVATE_V4) {
+      if (range.test(octs)) return `IPv4-mapped ${range.label}`;
+    }
+    if (octs[0] >= 224) return "IPv4-mapped multicast/reserved";
+    return null;
+  }
+
+  // IPv4-compatible IPv6 (deprecated ::127.0.0.1 / ::7f00:1)
+  const compatDotted = /^::(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(ip);
+  if (compatDotted) {
+    return classifyPrivateIpAddress(compatDotted[1]) ?? "IPv4-compatible IPv6";
+  }
+
+  // Unique local (fc00::/7), link-local (fe80::/10), site-local (fec0::/10), multicast (ff00::/8)
+  const firstHextet = ip.split(":")[0];
+  if (firstHextet) {
+    const val = parseInt(firstHextet, 16);
+    if (Number.isFinite(val)) {
+      if ((val & 0xfe00) === 0xfc00) return "IPv6 unique-local fc00::/7";
+      if ((val & 0xffc0) === 0xfe80) return "IPv6 link-local fe80::/10";
+      if ((val & 0xffc0) === 0xfec0) return "IPv6 site-local fec0::/10";
+      if ((val & 0xff00) === 0xff00) return "IPv6 multicast ff00::/8";
+    }
+  }
+  return null;
+}
+
+/**
  * Validates a user-supplied provider base URL against SSRF / cloud-metadata access.
  * Returns a human-readable rejection string if disallowed, else `null`.
  */
@@ -41,10 +105,19 @@ export function validateProviderBaseUrl(rawUrl: string, isProduction = process.e
 
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
   const isLocalName =
-    host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "0:0:0:0:0:0:0:1";
-  const octets = ipv4Octets(host);
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host === "ip6-localhost" ||
+    host === "ip6-loopback" ||
+    host.endsWith(".internal") ||
+    host.endsWith(".local");
 
-  if (host === "169.254.169.254" || host === "metadata.google.internal") {
+  if (
+    host === "169.254.169.254" ||
+    host === "metadata.google.internal" ||
+    host === "metadata.goog" ||
+    /^::ffff:(?:169\.254\.169\.254|a9fe:a9fe)$/.test(host)
+  ) {
     return "Cloud metadata addresses are never a model endpoint.";
   }
 
@@ -56,17 +129,15 @@ export function validateProviderBaseUrl(rawUrl: string, isProduction = process.e
     return "Only https:// endpoints are allowed in production.";
   }
   if (isLocalName) {
-    return "Loopback hosts are not reachable from the deployment. Run open3dbuilds locally to test a local model.";
+    return "Loopback/internal hosts are not reachable from the deployment. Run open3dbuilds locally to test a local model.";
   }
-  if (octets) {
-    for (const range of PRIVATE_V4) {
-      if (range.test(octets)) {
-        return `Private address range (${range.label}) is not reachable from the deployment.`;
-      }
-    }
+  // Reject non-dotted integer / hex IPv4 literals if any bypassed URL normalization
+  if (/^(0x[0-9a-f]+|\d+)$/i.test(host)) {
+    return "Numeric IP literals are not allowed as provider endpoints.";
   }
-  if (/^(f[cd][0-9a-f]{2}):/i.test(host) || /^fe[89ab][0-9a-f]:/i.test(host)) {
-    return "Private IPv6 address ranges are not reachable from the deployment.";
+  const privateLabel = classifyPrivateIpAddress(host);
+  if (privateLabel) {
+    return `Private address range (${privateLabel}) is not reachable from the deployment.`;
   }
 
   return null;

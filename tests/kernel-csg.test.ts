@@ -482,6 +482,82 @@ describe("Manifold-3D custom CSG kernel", () => {
       "Expected EXTRUDE_POLYGON_INVALID diagnostic when profile2d is missing",
     );
   });
+
+  it("cuts holes into all repeated bosses by base targetId and shells circular extrude_polygon cleanly without square breakthrough", () => {
+    // 1. Repeat 4 bosses + cut 4 holes targeting base ID "boss"
+    const arraySpec: CustomAssemblySpec = {
+      id: "array-bosses",
+      title: "Arrayed Bosses",
+      description: "4 repeated bosses with targeted bores",
+      primitives: [
+        {
+          id: "boss",
+          name: "Mount Boss",
+          kind: "cylinder",
+          operation: "add",
+          position: [0, 0, 5],
+          size: [12, 12, 10],
+          repeat: { count: 4, offsetMm: [20, 0, 0] },
+          colorHex: "#cccccc",
+        },
+        {
+          id: "boss_hole",
+          name: "Boss Bore",
+          kind: "cylinder",
+          operation: "subtract",
+          targetIds: ["boss"],
+          position: [0, 0, 5],
+          size: [6, 6, 14],
+          repeat: { count: 4, offsetMm: [20, 0, 0] },
+          colorHex: "#000000",
+        },
+      ],
+    };
+    const arrRes = buildCustomAssembly(arraySpec, { scale: 1 }, {}, "standard", mApi);
+    assert.equal(arrRes.parts.length, 4);
+    const expectedOneBossVol = Math.PI * (6 * 6 - 3 * 3) * 10; // ~848.2 mm³ (uncut would be ~1131 mm³)
+    for (const p of arrRes.parts) {
+      assert.equal(p.isWatertight, true);
+      assert.ok(
+        Math.abs(p.volumeMm3 - expectedOneBossVol) < 35,
+        `Boss "${p.partId}" bore not cut! Got ${p.volumeMm3.toFixed(1)} vs expected ${expectedOneBossVol.toFixed(1)} mm³`,
+      );
+    }
+
+    // 2. Circular 32-gon extrude_polygon with shellThicknessMm=3 must preserve intact circular wall (not 4 corner scraps!)
+    const circlePts: Array<[number, number]> = [];
+    for (let i = 0; i < 32; i++) {
+      const a = (i / 32) * Math.PI * 2;
+      circlePts.push([Math.cos(a) * 30, Math.sin(a) * 30]);
+    }
+    const circShellSpec: CustomAssemblySpec = {
+      id: "circular-shell-cup",
+      title: "Circular Shelled Extrusion",
+      description: "32-gon shelled circular cup",
+      primitives: [
+        {
+          id: "cup",
+          name: "Round Cup",
+          kind: "extrude_polygon",
+          operation: "add",
+          position: [0, 0, 20],
+          size: [60, 60, 40],
+          profile2d: circlePts,
+          shellThicknessMm: 3,
+          shellOpenFace: "top",
+          colorHex: "#8fae8b",
+        },
+      ],
+    };
+    const cupRes = buildCustomAssembly(circShellSpec, { scale: 1 }, {}, "standard", mApi);
+    assert.equal(cupRes.parts.length, 1);
+    assert.equal(cupRes.parts[0].isWatertight, true);
+    const expectedCupVol = Math.PI * 30 * 30 * 40 - Math.PI * 27 * 27 * 37; // ~28,359 mm³
+    assert.ok(
+      Math.abs(cupRes.parts[0].volumeMm3 - expectedCupVol) < 1200,
+      `Circular extrude_polygon shell volume ${cupRes.parts[0].volumeMm3.toFixed(1)} drifted from ~${expectedCupVol.toFixed(1)} mm³`,
+    );
+  });
 });
 
 describe("Showcase assemblies parity", () => {

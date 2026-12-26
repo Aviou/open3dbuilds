@@ -127,13 +127,66 @@ export default function WorkbenchShell() {
       setIsBuilding(false);
       return;
     }
+    const kickOffOverlapCheck = (
+      resParts: typeof parts,
+      resInstances: typeof instances,
+      seqId: number,
+    ) => {
+      if (resParts.length < 2 || typeof Worker === "undefined") {
+        setOverlapHits([]);
+        return;
+      }
+      try {
+        const ovWorker = new Worker(
+          new URL("../../workers/overlap.worker.ts", import.meta.url),
+          { type: "module" },
+        );
+        const partMap = new Map(resParts.map((p) => [p.partId, p]));
+        ovWorker.onmessage = (ev: MessageEvent<OverlapCheckResponse>) => {
+          if (ev.data?.type === "overlap_result") {
+            setOverlapHits(ev.data.hits);
+          }
+          ovWorker.terminate();
+        };
+        const overlapReq: OverlapCheckRequest = {
+          type: "check_overlap",
+          requestId: `ov-${seqId}`,
+          // Kinematic motion sweep across the assembly's own degree of freedom.
+          motionKeys: [0, 0.25, 0.5, 0.75, 1.0],
+          toleranceMm: 0.05,
+          motion: { assemblyId: String(assemblyId), params },
+          bodies: resInstances.flatMap((inst) => {
+            const p = partMap.get(inst.partId);
+            if (!p) return [];
+            return [
+              {
+                bodyId: inst.bodyId,
+                name: inst.name,
+                positions: p.positions,
+                indices: p.indices,
+                matrix16: inst.matrix16,
+                bbox: p.bbox,
+                process: p.process ?? "print",
+              },
+            ];
+          }),
+        };
+        ovWorker.postMessage(overlapReq);
+      } catch {
+        // ignore worker unavailable
+      }
+    };
+
     const buildSig = JSON.stringify({ assemblyId, params, suppressedFeatures, customSpec });
     // If the refinement loop already built & committed this exact signature, skip the duplicate build
+    // BUT still kick off background overlap checking so AI builds always report live interference!
     const prebuiltSig = (window as unknown as { __o3dPrebuiltSig?: string }).__o3dPrebuiltSig;
     if (prebuiltSig && prebuiltSig === buildSig && useWorkbenchStore.getState().parts.length > 0) {
       (window as unknown as { __o3dPrebuiltSig?: string }).__o3dPrebuiltSig = undefined;
       lastBuiltSigRef.current = buildSig;
       setIsBuilding(false);
+      const curSt = useWorkbenchStore.getState();
+      kickOffOverlapCheck(curSt.parts, curSt.instances, ++buildSeqRef.current);
       return;
     }
     if (lastBuiltSigRef.current === buildSig && useWorkbenchStore.getState().parts.length > 0) {
@@ -158,47 +211,7 @@ export default function WorkbenchShell() {
           setBuildResult(res);
 
           // Kick off background skewed 120×120 overlap worker verification
-          if (res.parts.length >= 2 && typeof Worker !== "undefined") {
-            try {
-              const ovWorker = new Worker(
-                new URL("../../workers/overlap.worker.ts", import.meta.url),
-                { type: "module" },
-              );
-              const partMap = new Map(res.parts.map((p) => [p.partId, p]));
-              ovWorker.onmessage = (ev: MessageEvent<OverlapCheckResponse>) => {
-                if (ev.data?.type === "overlap_result") {
-                  setOverlapHits(ev.data.hits);
-                }
-                ovWorker.terminate();
-              };
-              const overlapReq: OverlapCheckRequest = {
-                type: "check_overlap",
-                requestId: `ov-${seq}`,
-                // Kinematic motion sweep across the assembly's own degree of freedom.
-                motionKeys: [0, 0.25, 0.5, 0.75, 1.0],
-                toleranceMm: 0.05,
-                motion: { assemblyId: String(assemblyId), params },
-                bodies: res.instances.flatMap((inst) => {
-                  const p = partMap.get(inst.partId);
-                  if (!p) return [];
-                  return [
-                    {
-                      bodyId: inst.bodyId,
-                      name: inst.name,
-                      positions: p.positions,
-                      indices: p.indices,
-                      matrix16: inst.matrix16,
-                      bbox: p.bbox,
-                      process: p.process ?? "print",
-                    },
-                  ];
-                }),
-              };
-              ovWorker.postMessage(overlapReq);
-            } catch {
-              // ignore worker unavailable
-            }
-          }
+          kickOffOverlapCheck(res.parts, res.instances, seq);
 
           // Limit Guard: fuzz every slider's bounds in the background. Scheduled on an idle
           // callback so the first paint of the new geometry is never delayed, and aborted

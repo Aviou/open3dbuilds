@@ -123,7 +123,9 @@ export const CustomPrimitiveSchema = z.object({
     .describe("Optional list of 'add' primitive ids or partGroup names to cut/intersect with this primitive. For enclosure interior cavities, set targetIds to the outer shell id so internal standoffs inside the same partGroup are NOT cut away."),
   position: z
     .tuple([z.number(), z.number(), z.number()])
-    .describe("3D geometric CENTER [cx, cy, cz] of the primitive in millimetres (Z-up). A part of height sz resting flat on Z=0 has cz = sz / 2."),
+    .optional()
+    .default([0, 0, 0])
+    .describe("3D geometric CENTER [cx, cy, cz] of the primitive in mm (Z-up). Optional when positionExpr is provided."),
   positionExpr: z
     .tuple([z.string(), z.string(), z.string()])
     .optional()
@@ -134,7 +136,9 @@ export const CustomPrimitiveSchema = z.object({
     .describe("Euler XYZ rotation in degrees around the primitive's center."),
   size: z
     .tuple([z.number(), z.number(), z.number()])
-    .describe("Full exterior dimensions [widthX, depthY, heightZ] in mm. For cylinder: [diameterX, diameterY, heightZ]. For cone/frustum: [bottomDiameter, topDiameter, heightZ]. For pcb_standoff: [outerDia, boreDia, height]. For bolt_pattern: [spanX_or_bcd, spanY, heightZ]. For vent_grille: [spanX, spanY, cutDepthZ]."),
+    .optional()
+    .default([20, 20, 20])
+    .describe("Full exterior dimensions [widthX, depthY, heightZ] in mm. Optional when sizeExpr is provided."),
   sizeExpr: z
     .tuple([z.string(), z.string(), z.string()])
     .optional()
@@ -175,7 +179,7 @@ export const CustomPrimitiveSchema = z.object({
   filletMm: z.number().min(0.2).max(20).optional().describe("3D edge fillet radius in mm (applied via OpenCASCADE in STEP; falls back safely to straight edges if too large)."),
   chamferMm: z.number().min(0.2).max(20).optional().describe("3D edge chamfer distance in mm."),
   bevel: z.number().optional(),
-  colorHex: z.string(),
+  colorHex: z.string().optional().default("#c4694b"),
   material: z
     .enum(["pla", "petg", "matte", "aluminum", "brass", "ceramic", "wood", "rubber", "acrylic"])
     .optional(),

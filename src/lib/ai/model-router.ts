@@ -10,7 +10,47 @@ import { createOpenAI } from "@ai-sdk/openai";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import type { LanguageModel } from "ai";
 import type { AgentRole, ProviderProtocol } from "./byok";
-import { isResponsesOnlyModel, validateProviderBaseUrl } from "./provider-probe";
+import {
+  classifyPrivateIpAddress,
+  isResponsesOnlyModel,
+  validateProviderBaseUrl,
+} from "./provider-probe";
+
+/**
+ * Server-side SSRF-hardened fetch wrapper: validates URL syntax/literal IPs AND resolves DNS
+ * A/AAAA records in production so hostnames pointing to loopback/RFC1918/metadata/private IPv6
+ * (DNS rebinding / internal domains) are blocked before any socket opens.
+ */
+export const ssrfSafeFetch: typeof fetch = async (input, init) => {
+  const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+  const isProd = process.env.NODE_ENV === "production";
+  const urlErr = validateProviderBaseUrl(rawUrl, isProd);
+  if (urlErr) {
+    throw new Error(`Blocked provider URL: ${urlErr}`);
+  }
+  if (isProd) {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (!classifyPrivateIpAddress(host)) {
+      try {
+        const dns = await import("node:dns/promises");
+        const addrs = await dns.lookup(host, { all: true });
+        for (const rec of addrs) {
+          const priv = classifyPrivateIpAddress(rec.address);
+          if (priv) {
+            throw new Error(`Blocked provider host "${host}": resolves to private address (${priv}).`);
+          }
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message.startsWith("Blocked provider host")) {
+          throw err;
+        }
+        // DNS failure will fail cleanly in fetch below
+      }
+    }
+  }
+  return fetch(input, init);
+};
 
 export type { AgentRole, ProviderProtocol };
 
@@ -61,6 +101,7 @@ function createLanguageModelForProvider(
     const isDefault = !cleanUrl || cleanUrl === DEFAULT_BASE_URL.anthropic;
     const client = createAnthropic({
       apiKey: effectiveKey,
+      fetch: ssrfSafeFetch,
       ...(isDefault ? {} : { baseURL: cleanUrl }),
     });
     return client(modelId);
@@ -70,6 +111,7 @@ function createLanguageModelForProvider(
     const isDefault = !cleanUrl || cleanUrl.includes("generativelanguage.googleapis.com");
     const client = createGoogleGenerativeAI({
       apiKey: effectiveKey,
+      fetch: ssrfSafeFetch,
       ...(isDefault ? {} : { baseURL: cleanUrl }),
     });
     return client(modelId);
@@ -82,6 +124,7 @@ function createLanguageModelForProvider(
   const isDefault = !cleanUrl || cleanUrl === DEFAULT_BASE_URL.openai;
   const client = createOpenAI({
     apiKey: effectiveKey,
+    fetch: ssrfSafeFetch,
     ...(isDefault ? {} : { baseURL: cleanUrl }),
   });
   if (isDefault && isResponsesOnlyModel(modelId)) {

@@ -487,17 +487,20 @@ export function expandCustomSpec(
   }
 
   const expanded: CustomPrimitiveSpec[] = [];
+  const repeatedIdMap = new Map<string, string[]>();
 
   for (const rawPrim of spec.primitives) {
+    const rawSize = rawPrim.size ?? [20, 20, 20];
+    const rawPos = rawPrim.position ?? [0, 0, 0];
     const resolvedSize: [number, number, number] = [
-      rawPrim.sizeExpr ? evalParamExpr(rawPrim.sizeExpr[0], vars, rawPrim.size[0]) : rawPrim.size[0],
-      rawPrim.sizeExpr ? evalParamExpr(rawPrim.sizeExpr[1], vars, rawPrim.size[1]) : rawPrim.size[1],
-      rawPrim.sizeExpr ? evalParamExpr(rawPrim.sizeExpr[2], vars, rawPrim.size[2]) : rawPrim.size[2],
+      rawPrim.sizeExpr ? evalParamExpr(rawPrim.sizeExpr[0], vars, rawSize[0]) : rawSize[0],
+      rawPrim.sizeExpr ? evalParamExpr(rawPrim.sizeExpr[1], vars, rawSize[1]) : rawSize[1],
+      rawPrim.sizeExpr ? evalParamExpr(rawPrim.sizeExpr[2], vars, rawSize[2]) : rawSize[2],
     ];
     const resolvedPos: [number, number, number] = [
-      rawPrim.positionExpr ? evalParamExpr(rawPrim.positionExpr[0], vars, rawPrim.position[0]) : rawPrim.position[0],
-      rawPrim.positionExpr ? evalParamExpr(rawPrim.positionExpr[1], vars, rawPrim.position[1]) : rawPrim.position[1],
-      rawPrim.positionExpr ? evalParamExpr(rawPrim.positionExpr[2], vars, rawPrim.position[2]) : rawPrim.position[2],
+      rawPrim.positionExpr ? evalParamExpr(rawPrim.positionExpr[0], vars, rawPos[0]) : rawPos[0],
+      rawPrim.positionExpr ? evalParamExpr(rawPrim.positionExpr[1], vars, rawPos[1]) : rawPos[1],
+      rawPrim.positionExpr ? evalParamExpr(rawPrim.positionExpr[2], vars, rawPos[2]) : rawPos[2],
     ];
 
     const basePrim: CustomPrimitiveSpec = {
@@ -509,6 +512,7 @@ export function expandCustomSpec(
     const repeatCount = Math.max(1, Math.min(36, Math.round(rawPrim.repeat?.count ?? 1)));
     const offset = rawPrim.repeat?.offsetMm ?? [0, 0, 0];
     const stepDeg = rawPrim.repeat?.angleDeg ?? 0;
+    const expandedIdsForBase: string[] = [];
 
     for (let k = 0; k < repeatCount; k++) {
       const angRad = ((stepDeg * k) * Math.PI) / 180;
@@ -526,9 +530,11 @@ export function expandCustomSpec(
         (basePrim.rotationDeg?.[2] ?? 0) + stepDeg * k,
       ];
       const suffix = repeatCount > 1 ? `__r${k}` : "";
+      const instId = `${basePrim.id}${suffix}`;
+      if (repeatCount > 1) expandedIdsForBase.push(instId);
       const inst: CustomPrimitiveSpec = {
         ...basePrim,
-        id: `${basePrim.id}${suffix}`,
+        id: instId,
         name: repeatCount > 1 ? `${basePrim.name} #${k + 1}` : basePrim.name,
         position: [px, py, pz],
         rotationDeg: rot,
@@ -726,6 +732,25 @@ export function expandCustomSpec(
       }
 
       expanded.push(inst);
+    }
+
+    if (expandedIdsForBase.length > 0) {
+      repeatedIdMap.set(basePrim.id, expandedIdsForBase);
+    }
+  }
+
+  // Remap any boolean `targetIds` referencing a repeated base primitive ID (e.g. "boss")
+  // onto every expanded copy ("boss__r0", "boss__r1", ...) so cuts target all arrayed bosses!
+  if (repeatedIdMap.size > 0) {
+    for (const item of expanded) {
+      if (!item.targetIds || item.targetIds.length === 0) continue;
+      const remapped: string[] = [];
+      for (const t of item.targetIds) {
+        const copies = repeatedIdMap.get(t);
+        if (copies) remapped.push(...copies);
+        else remapped.push(t);
+      }
+      item.targetIds = Array.from(new Set(remapped));
     }
   }
 

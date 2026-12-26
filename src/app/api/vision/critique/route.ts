@@ -93,6 +93,7 @@ export async function POST(req: Request) {
       system: VISION_CRITIC_PROMPT,
       messages: [{ role: "user", content }],
       temperature: 0.1,
+      abortSignal: req.signal,
       preferTextJson: shouldPreferTextJson(cfg.baseUrl, resolved.modelId),
     });
 

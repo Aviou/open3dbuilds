@@ -5,6 +5,7 @@
 // newer OpenAI GPT/reasoning models), and is never logged, echoed back or persisted.
 
 import { probeProviderEndpoint, validateProviderBaseUrl, type ProbeProtocol } from "@/lib/ai/provider-probe";
+import { ssrfSafeFetch } from "@/lib/ai/model-router";
 
 export const maxDuration = 30;
 
@@ -49,13 +50,16 @@ export async function POST(req: Request) {
     return Response.json({ ok: false, status: 400, error: rejection }, { status: 400 });
   }
 
-  const result = await probeProviderEndpoint({
-    protocol,
-    baseUrl: new URL(rawBaseUrl).toString(),
-    apiKey,
-    modelId,
-    timeoutMs: PROBE_TIMEOUT_MS,
-  });
+  const result = await probeProviderEndpoint(
+    {
+      protocol,
+      baseUrl: new URL(rawBaseUrl).toString(),
+      apiKey,
+      modelId,
+      timeoutMs: PROBE_TIMEOUT_MS,
+    },
+    ssrfSafeFetch,
+  );
 
   return Response.json(result, { status: 200 });
 }

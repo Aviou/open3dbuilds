@@ -199,6 +199,8 @@ export interface WorkbenchState {
   // Parameters & Features
   paramDefs: ParamDef[];
   params: Record<string, number>;
+  /** Tracks parameters the user explicitly dragged via sliders (so AI edits never get overwritten by untouched old defaults). */
+  userEditedParams: Record<string, boolean>;
   suppressedFeatures: Record<string, boolean>;
   hiddenBodies: Record<string, boolean>;
   isolatedBodyId: string | null;
@@ -537,6 +539,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   paramDefs: [],
   params: {},
+  userEditedParams: {},
   suppressedFeatures: {},
   hiddenBodies: {},
   isolatedBodyId: null,
@@ -724,6 +727,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       projectTitle: shortTitle,
       paramDefs: [],
       params: {},
+      userEditedParams: {},
       // A brand-new prompt build starts from a genuinely empty thread: only what the user wrote.
       chatMessages: [
         {
@@ -771,6 +775,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       projectTitle: title || "New Build",
       paramDefs: [],
       params: {},
+      userEditedParams: {},
       parts: [],
       instances: [],
       diagnostics: [],
@@ -819,6 +824,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       projectTitle: def.title,
       paramDefs: def.defaultParams,
       params,
+      userEditedParams: {},
       // Drop the previous build so the viewport never shows one model under another's
       // title, and so the camera refit waits for the new geometry.
       parts: [],
@@ -867,12 +873,26 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         ];
     const preserve = Boolean(opts?.preserveVersions);
     set((state) => {
-      // Preserve any user-edited slider values whose key & range still apply when editing an existing model
+      // Only preserve a previous slider value when the user explicitly edited that slider
+      // AND the AI did NOT intentionally change that parameter's default value in this edit.
+      const prevDefMap = new Map(state.paramDefs.map((pd) => [pd.key, pd]));
       const params: Record<string, number> = {};
+      const nextUserEdited: Record<string, boolean> = {};
       for (const d of paramDefs) {
+        const prevDef = prevDefMap.get(d.key);
+        const aiChangedDefault = !prevDef || Math.abs(prevDef.value - d.value) > 1e-6;
+        const userEdited = preserve && Boolean(state.userEditedParams[d.key]);
         const prevVal = preserve ? state.params[d.key] : undefined;
-        if (typeof prevVal === "number" && Number.isFinite(prevVal) && prevVal >= d.min && prevVal <= d.max) {
+        if (
+          userEdited &&
+          !aiChangedDefault &&
+          typeof prevVal === "number" &&
+          Number.isFinite(prevVal) &&
+          prevVal >= d.min &&
+          prevVal <= d.max
+        ) {
           params[d.key] = prevVal;
+          nextUserEdited[d.key] = true;
         } else {
           params[d.key] = d.value;
         }
@@ -885,6 +905,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         projectTitle: spec.title,
         paramDefs,
         params,
+        userEditedParams: nextUserEdited,
         suppressedFeatures: {},
         hiddenBodies: {},
         isolatedBodyId: null,
@@ -1041,6 +1062,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   setParam: (key, value) =>
     set((state) => ({
       params: { ...state.params, [key]: value },
+      userEditedParams: { ...state.userEditedParams, [key]: true },
       comparingVersion: null,
     })),
 

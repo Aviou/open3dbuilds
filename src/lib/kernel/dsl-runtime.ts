@@ -495,12 +495,26 @@ function makeMatrix16(
 }
 
 // Optional Manifold-3D WASM module wrapper type
+export interface ManifoldCrossSection {
+  offset(delta: number, joinType?: "Square" | "Round" | "Miter", miterLimit?: number, circularSegments?: number): ManifoldCrossSection;
+  extrude(
+    height: number,
+    nDivisions?: number,
+    twistDegrees?: number,
+    scaleTop?: [number, number],
+    center?: boolean,
+  ): ManifoldObj;
+  isEmpty?(): boolean;
+  delete(): void;
+}
+
 export interface ManifoldApi {
   Mesh?: new (opts: {
     numProp: number;
     vertProperties: Float32Array;
     triVerts: Uint32Array;
   }) => unknown;
+  CrossSection?: new (polygons: Array<Array<[number, number]>>) => ManifoldCrossSection;
   Manifold: {
     cube(size: [number, number, number], center?: boolean): ManifoldObj;
     cylinder(height: number, radiusLow: number, radiusHigh?: number, circularSegments?: number, center?: boolean): ManifoldObj;
@@ -2284,6 +2298,52 @@ function buildWorldManifoldForPrim(
           const rawTopDia = prim.size[1] ?? sx * 0.5;
           const rTop = Math.max(0.4, (Math.abs(rawTopDia - (prim.size[0] || sx)) < 0.01 ? sx * 0.25 : rawTopDia * scaleFactor * 0.5) - t);
           cutter = Manifold.cylinder(iz, rBot, rTop, segs, true);
+        } else if (prim.kind === "extrude_polygon" && prim.profile2d && prim.profile2d.length >= 3) {
+          // Offset the actual 2D cross-section inward by wall thickness `t` so circular, hexagonal,
+          // or L-shaped extrusions shell cleanly without a square box cutter punching through curved walls!
+          const scaledOuter = cleanPolygonLoop2d(
+            prim.profile2d.map(([x, y]) => [x * scaleFactor, y * scaleFactor] as [number, number]),
+          );
+          const outerCCW = polygonSignedArea2d(scaledOuter) < 0 ? scaledOuter.slice().reverse() : scaledOuter;
+          if (mApi.CrossSection && outerCCW.length >= 3) {
+            let cs: ManifoldCrossSection | null = null;
+            let innerCs: ManifoldCrossSection | null = null;
+            try {
+              cs = new mApi.CrossSection([outerCCW]);
+              innerCs = cs.offset(-t, "Round");
+              if (!innerCs.isEmpty?.()) {
+                const ext = innerCs.extrude(Math.max(0.4, iz), 0, 0, [1, 1], true);
+                if (!ext.isEmpty?.()) {
+                  cutter = ext;
+                } else {
+                  ext.delete();
+                }
+              }
+            } catch {
+              cutter = null;
+            } finally {
+              innerCs?.delete();
+              cs?.delete();
+            }
+          }
+          if (!cutter) {
+            diagnostics?.push({
+              severity: "warning",
+              code: "SHELL_FAILED",
+              message: `Could not shell extrude_polygon "${prim.name}" with ${t.toFixed(1)} mm wall thickness (wall too thick for cross-section) — kept solid body.`,
+            });
+          }
+        } else if (prim.kind === "rounded_box") {
+          const rawCorner = prim.bevel ?? prim.filletMm ?? prim.chamferMm ?? 3;
+          const outerCornerR = Math.min(rawCorner, sx * 0.35, sy * 0.35);
+          const innerCornerR = Math.max(0.3, Math.min(outerCornerR - t, ix * 0.35, iy * 0.35));
+          const innerRaw = transformRaw(
+            makeChamferedBox(Math.max(0.4, ix), Math.max(0.4, iy), Math.max(0.4, iz), innerCornerR, 0, 0, 5),
+            0,
+            0,
+            -Math.max(0.4, iz) * 0.5,
+          );
+          cutter = rawToManifold(innerRaw, mApi) ?? Manifold.cube([Math.max(0.4, ix), Math.max(0.4, iy), Math.max(0.4, iz)], true);
         } else {
           cutter = Manifold.cube([Math.max(0.4, ix), Math.max(0.4, iy), Math.max(0.4, iz)], true);
         }
@@ -2887,7 +2947,7 @@ function knurledLoop(radius: number, depth: number, knurls: number, n: number): 
  *
  * `addendumFactor` scales the addendum; internal gears want roughly 0.7.
  */
-function involuteGearLoop(
+export function involuteGearLoop(
   teeth: number,
   moduleMm: number,
   backlashMm: number,

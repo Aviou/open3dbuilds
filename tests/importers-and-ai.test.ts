@@ -8,13 +8,17 @@ import { toAiImagePart } from "@/lib/ai/image-part";
 import { sanitizeAiError } from "@/lib/ai/error-sanitize";
 import {
   buildProviderProbe,
+  classifyPrivateIpAddress,
   probeProviderEndpoint,
   supportsCustomTemperature,
   usesMaxCompletionTokens,
   validateProviderBaseUrl,
 } from "@/lib/ai/provider-probe";
+import { CustomPrimitiveSchema } from "@/lib/ai/schemas";
+import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import {
   classifyPromptIntent,
+  computeOverhangWarnings,
   formatConciseDefectSummary,
   scoreRefinementRound,
 } from "@/lib/vision/refinement-loop";
@@ -387,5 +391,103 @@ describe("AI Image Payloads, Error Sanitization & Custom Metadata", () => {
     ]);
     assert.ok(!concise.includes("[12.5"));
     assert.ok(concise.includes("Windmill vanes collapsed"));
+  });
+
+  it("handles formula-only primitives, IPv6 SSRF bypasses, AI param updates vs user slider preservation, and real overhang detection", () => {
+    // 1. Formula-only primitive without numeric position/size/colorHex must parse cleanly
+    const formulaOnly = CustomPrimitiveSchema.parse({
+      id: "wall",
+      name: "Parametric Wall",
+      kind: "box",
+      positionExpr: ["0", "0", "height / 2"],
+      sizeExpr: ["width", "wallT", "height"],
+    });
+    assert.deepEqual(formulaOnly.position, [0, 0, 0]);
+    assert.deepEqual(formulaOnly.size, [20, 20, 20]);
+    assert.ok(formulaOnly.colorHex.startsWith("#"));
+
+    // 2. IPv6 mapped / loopback / ULA / link-local & numeric IPv4 bypasses must be blocked in production
+    assert.ok(validateProviderBaseUrl("https://[::ffff:127.0.0.1]/v1", true));
+    assert.ok(validateProviderBaseUrl("https://[::ffff:7f00:1]/v1", true));
+    assert.ok(validateProviderBaseUrl("https://[::1]/v1", true));
+    assert.ok(validateProviderBaseUrl("https://[fc00::1]/v1", true));
+    assert.ok(validateProviderBaseUrl("https://[fe80::1]/v1", true));
+    assert.ok(validateProviderBaseUrl("https://2130706433/v1", true));
+    assert.ok(classifyPrivateIpAddress("::ffff:10.0.0.5"));
+    assert.equal(classifyPrivateIpAddress("8.8.8.8"), null);
+
+    // 3. AI updating a parameter default (100 -> 150) takes effect even with preserveVersions=true,
+    //    while a DIFFERENT parameter explicitly dragged by the user via setParam is preserved!
+    const store = useWorkbenchStore.getState();
+    store.setCustomAssembly({
+      id: "param-edit-test",
+      title: "Bracket",
+      description: "Test",
+      params: [
+        { key: "width", label: "Width", value: 100, min: 40, max: 200, step: 5, unit: "mm" },
+        { key: "wall", label: "Wall", value: 3, min: 2, max: 10, step: 0.5, unit: "mm" },
+      ],
+      primitives: [{ id: "b", name: "Base", kind: "box", position: [0, 0, 5], size: [100, 40, 10], colorHex: "#cccccc" }],
+    });
+    // User drags ONLY `wall` slider to 5 (never touches `width`)
+    useWorkbenchStore.getState().setParam("wall", 5);
+    // AI edits `width` from 100 -> 150 (leaves `wall` default at 3)
+    useWorkbenchStore.getState().setCustomAssembly(
+      {
+        id: "param-edit-test",
+        title: "Bracket",
+        description: "Test",
+        params: [
+          { key: "width", label: "Width", value: 150, min: 40, max: 200, step: 5, unit: "mm" },
+          { key: "wall", label: "Wall", value: 3, min: 2, max: 10, step: 0.5, unit: "mm" },
+        ],
+        primitives: [{ id: "b", name: "Base", kind: "box", position: [0, 0, 5], size: [150, 40, 10], colorHex: "#cccccc" }],
+      },
+      { preserveVersions: true },
+    );
+    assert.equal(useWorkbenchStore.getState().params.width, 150);
+    assert.equal(useWorkbenchStore.getState().params.wall, 5);
+
+    // 4. Real overhang warnings detect downward-facing faces elevated above the print bed
+    const elevatedShelf = finalizeRaw({
+      name: "Overhang Shelf",
+      positions: new Float32Array([
+        0, 0, 20, 30, 0, 20, 30, 30, 20, 0, 30, 20,
+        0, 0, 25, 30, 0, 25, 30, 30, 25, 0, 30, 25,
+      ]),
+      indices: new Uint32Array([
+        0, 2, 1, 0, 3, 2, // bottom at z=20 (normal -Z) -> 900 mm² overhang!
+        4, 5, 6, 4, 6, 7,
+      ]),
+    });
+    const baseFoot = finalizeRaw({
+      name: "Overhang Shelf",
+      positions: new Float32Array([
+        0, 0, 0, 10, 0, 0, 0, 10, 0, 0, 0, 20,
+        0, 0, 20, 30, 0, 20, 30, 30, 20, 0, 30, 20,
+      ]),
+      indices: new Uint32Array([
+        0, 2, 1,
+        4, 6, 5, 4, 7, 6, // 900 mm² horizontal overhang at z=20 above bed z=0
+      ]),
+    });
+    const warnings = computeOverhangWarnings(
+      [baseFoot],
+      [
+        {
+          bodyId: "shelf",
+          partId: baseFoot.partId,
+          name: "Overhang Shelf",
+          matrix16: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+          colorHex: "#cccccc",
+          material: "pla",
+          materialLabel: "PLA",
+          explodeDir: [0, 0, 10],
+        },
+      ],
+    );
+    assert.ok(elevatedShelf.partId.length > 0);
+    assert.equal(warnings.length, 1);
+    assert.ok(warnings[0].includes("900 mm²"));
   });
 });

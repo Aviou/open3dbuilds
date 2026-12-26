@@ -71,6 +71,7 @@ export async function POST(req: Request) {
       system: REF_ANALYZER_PROMPT,
       messages: [{ role: "user", content }],
       temperature: 0.1,
+      abortSignal: req.signal,
       preferTextJson: shouldPreferTextJson(cfg.baseUrl, resolved.modelId),
     });
 

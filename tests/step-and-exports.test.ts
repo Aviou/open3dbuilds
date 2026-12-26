@@ -245,6 +245,57 @@ describe("STEP B-Rep & Faceted Exporters (verified in OpenCASCADE)", () => {
     const pgText = new TextDecoder().decode(pgStep);
     assert.ok((pgText.match(/=MANIFOLD_SOLID_BREP\(/g) ?? []).length >= 7);
   });
+
+  it("exports analytic B-Rep STEP spur_gear with real involute teeth alongside an enclosure (never a solid cube)", async () => {
+    const gearAndBox: CustomAssemblySpec = {
+      id: "gear-enclosure",
+      title: "Gear & Mount",
+      description: "Spur gear paired with mounting block",
+      primitives: [
+        {
+          id: "mount_box",
+          name: "Mount Base",
+          kind: "box",
+          operation: "add",
+          position: [0, 0, 3],
+          size: [60, 60, 6],
+          colorHex: "#3e4652",
+        },
+        {
+          id: "drive_gear",
+          name: "Drive Spur Gear",
+          kind: "spur_gear",
+          operation: "add",
+          position: [0, 0, 12],
+          size: [40, 40, 10],
+          teeth: 16,
+          moduleMm: 2,
+          boreDiameter: 8,
+          backlashMm: 0.25,
+          colorHex: "#c4694b",
+        },
+      ],
+    };
+
+    const preview = buildCustomAssembly(gearAndBox, { scale: 1 }, {}, "standard", mApi);
+    const previewTotalVol = preview.parts.reduce((acc, p) => acc + p.volumeMm3, 0);
+    const { bytes, volumeMm3 } = await exportCustomSpecToAnalyticStep(
+      replicad,
+      gearAndBox,
+      { scale: 1 },
+      previewTotalVol,
+    );
+    assert.ok(volumeMm3 && Math.abs(volumeMm3 - previewTotalVol) / previewTotalVol < 0.04);
+
+    // A solid 40x40x10 cube would add 16,000 mm³ (total ~37,600 mm³); real gear + box is ~29,000 mm³!
+    const reimported = await replicad.importSTEP(new Blob([bytes.slice()], { type: "application/step" }));
+    const occtVol = meshVolumeMm3(reimported.mesh({ tolerance: 0.25, angularTolerance: 25 }));
+    assert.ok(
+      Math.abs(occtVol - previewTotalVol) / previewTotalVol < 0.04,
+      `Gear+box STEP vol ${occtVol.toFixed(0)} drifted from preview ${previewTotalVol.toFixed(0)} (would be ~37600 if gear fell back to cube)`,
+    );
+    assert.ok(countOcctSolids(reimported) >= 2);
+  });
 });
 
 describe("1:1 SVG Template & Offline kit.zip", () => {

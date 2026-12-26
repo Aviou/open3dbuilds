@@ -1,7 +1,7 @@
 // Parametric CAD Author & Iterative Refinement Endpoint (Vercel AI SDK v5)
 
 import { streamObject, streamText, zodSchema } from "ai";
-import { generateStructuredObject, shouldPreferTextJson } from "@/lib/ai/structured-output";
+import { compactJsonSchema, generateStructuredObject, shouldPreferTextJson } from "@/lib/ai/structured-output";
 import { extractByokFromRequest, resolveModelForRole } from "@/lib/ai/model-router";
 import { supportsCustomTemperature } from "@/lib/ai/provider-probe";
 import { extractCompletePrimitivesFromText, filterCompletePrimitives } from "@/lib/ai/stream-primitives";
@@ -117,6 +117,7 @@ export async function POST(req: Request) {
         system: CAD_AUTHOR_PROMPT,
         messages: [{ role: "user", content }],
         temperature: 0.15,
+        abortSignal: req.signal,
         preferTextJson: shouldPreferTextJson(cfg.baseUrl, resolved.modelId),
       });
       return {
@@ -131,6 +132,9 @@ export async function POST(req: Request) {
       const encoder = new TextEncoder();
       const preferText = shouldPreferTextJson(cfg.baseUrl, resolved.modelId);
       const safeTemp = supportsCustomTemperature(resolved.modelId) ? 0.15 : undefined;
+      const upstreamAbort = new AbortController();
+      const onReqAbort = () => upstreamAbort.abort();
+      req.signal.addEventListener("abort", onReqAbort, { once: true });
 
       const stream = new ReadableStream({
         async start(controller) {
@@ -147,27 +151,51 @@ export async function POST(req: Request) {
 
           let lastSentCount = 0;
 
-          const runTextStream = async () => {
+          const parseAndValidate = (raw: string) => {
+            const trimmed = raw.trim();
+            const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+            const cand = fenced ? fenced[1].trim() : trimmed;
+            const startIdx = cand.indexOf("{");
+            const endIdx = cand.lastIndexOf("}");
+            const parsedJson = JSON.parse(
+              startIdx >= 0 && endIdx > startIdx ? cand.slice(startIdx, endIdx + 1) : cand,
+            );
+            return CadAuthorOutputSchema.parse(parsedJson);
+          };
+
+          const runTextStream = async (retryFeedback?: string): Promise<Record<string, unknown>> => {
             let jsonSchemaText = "";
             try {
-              jsonSchemaText = JSON.stringify(zodSchema(CadAuthorOutputSchema).jsonSchema);
+              jsonSchemaText = JSON.stringify(compactJsonSchema(zodSchema(CadAuthorOutputSchema).jsonSchema));
             } catch {
               jsonSchemaText = "";
             }
             const sys =
               `${CAD_AUTHOR_PROMPT}\n\nCRITICAL OUTPUT FORMAT: Respond with ONLY a single raw valid JSON object (no markdown fences, no prose before or after)` +
-              (jsonSchemaText ? ` strictly conforming to this JSON Schema:\n${jsonSchemaText}` : ".");
+              (jsonSchemaText ? ` conforming to:\n${jsonSchemaText}` : ".");
+
+            const msgs = retryFeedback
+              ? [
+                  { role: "user", content },
+                  {
+                    role: "user",
+                    content: `Your previous JSON failed validation (${retryFeedback}). Fix ONLY those errors and output ONLY valid raw JSON.`,
+                  },
+                ]
+              : [{ role: "user", content }];
 
             const res = streamText({
               model: resolved.model,
               system: sys,
               // eslint-disable-next-line @typescript-eslint/no-explicit-any
-              messages: [{ role: "user", content }] as any,
+              messages: msgs as any,
+              abortSignal: upstreamAbort.signal,
               ...(safeTemp !== undefined ? { temperature: safeTemp } : {}),
             });
 
             let rawBuf = "";
             for await (const delta of res.textStream) {
+              if (upstreamAbort.signal.aborted) break;
               rawBuf += delta;
               const extracted = extractCompletePrimitivesFromText(rawBuf);
               if (extracted.primitives.length > lastSentCount) {
@@ -183,17 +211,33 @@ export async function POST(req: Request) {
               }
             }
 
-            const trimmed = rawBuf.trim();
-            const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-            const cand = fenced ? fenced[1].trim() : trimmed;
-            const startIdx = cand.indexOf("{");
-            const endIdx = cand.lastIndexOf("}");
-            const parsedJson = JSON.parse(startIdx >= 0 && endIdx > startIdx ? cand.slice(startIdx, endIdx + 1) : cand);
-            const validated = CadAuthorOutputSchema.parse(parsedJson);
-            return {
-              ...validated,
-              modelUsed: `${resolved.provider}:${resolved.modelId}`,
-            };
+            if (upstreamAbort.signal.aborted) {
+              throw new Error("Request aborted by client");
+            }
+
+            try {
+              const validated = parseAndValidate(rawBuf);
+              return {
+                ...validated,
+                modelUsed: `${resolved.provider}:${resolved.modelId}`,
+              };
+            } catch (parseErr) {
+              if (!retryFeedback && !upstreamAbort.signal.aborted) {
+                const maybeZod = parseErr as { issues?: Array<{ path?: (string | number)[]; message?: string }> };
+                const reason = Array.isArray(maybeZod?.issues)
+                  ? maybeZod.issues
+                      .slice(0, 6)
+                      .map((iss) => `${(iss.path ?? []).join(".") || "root"}: ${iss.message ?? "invalid"}`)
+                      .join("; ")
+                  : parseErr instanceof Error
+                    ? parseErr.message
+                    : String(parseErr);
+                lastSentCount = 0;
+                sendLine({ type: "ping" });
+                return runTextStream(reason);
+              }
+              throw parseErr;
+            }
           };
 
           try {
@@ -208,10 +252,12 @@ export async function POST(req: Request) {
                   system: CAD_AUTHOR_PROMPT,
                   // eslint-disable-next-line @typescript-eslint/no-explicit-any
                   messages: [{ role: "user", content }] as any,
+                  abortSignal: upstreamAbort.signal,
                   ...(safeTemp !== undefined ? { temperature: safeTemp } : {}),
                 });
 
                 for await (const partial of res.partialObjectStream) {
+                  if (upstreamAbort.signal.aborted) break;
                   const ca = partial?.customAssembly;
                   if (ca?.primitives) {
                     const complete = filterCompletePrimitives(ca.primitives);
@@ -228,28 +274,42 @@ export async function POST(req: Request) {
                     }
                   }
                 }
+                if (upstreamAbort.signal.aborted) {
+                  throw new Error("Request aborted by client");
+                }
                 const finalObj = await res.object;
                 finalPayload = {
                   ...finalObj,
                   modelUsed: `${resolved.provider}:${resolved.modelId}`,
                 };
-              } catch {
+              } catch (streamObjErr) {
+                if (upstreamAbort.signal.aborted) throw streamObjErr;
                 // Seamless fallback to incremental text streaming for gateways that reject json_schema streaming
                 finalPayload = await runTextStream();
               }
             }
             sendLine({ type: "result", data: finalPayload });
           } catch (err) {
-            const message = sanitizeAiError(err, "CAD Author failed");
-            sendLine({
-              type: "error",
-              error: message,
-              status: message === "NO_BYOK_KEY" ? 401 : 500,
-            });
+            if (!upstreamAbort.signal.aborted) {
+              const message = sanitizeAiError(err, "CAD Author failed");
+              sendLine({
+                type: "error",
+                error: message,
+                status: message === "NO_BYOK_KEY" ? 401 : 500,
+              });
+            }
           } finally {
             clearInterval(heartbeat);
-            controller.close();
+            req.signal.removeEventListener("abort", onReqAbort);
+            try {
+              controller.close();
+            } catch {
+              // already closed
+            }
           }
+        },
+        cancel() {
+          upstreamAbort.abort();
         },
       });
 

@@ -17,7 +17,59 @@ import {
   type ReferenceImageMeta,
 } from "./view-constraints";
 import type { DesignBlueprint, VisionCritique } from "@/lib/ai/schemas";
-import type { CustomAssemblySpec } from "@/workers/protocol";
+import type { CustomAssemblySpec, PackedPartMesh, PartInstance } from "@/workers/protocol";
+
+/**
+ * Deterministically flags unsupported downward-facing overhangs (> 60° from vertical, i.e. nz < -0.5)
+ * sitting above the build plate (z > 0.8 mm) so Vision Critic and CAD Author receive real printability warnings.
+ */
+export function computeOverhangWarnings(parts: PackedPartMesh[], instances: PartInstance[]): string[] {
+  const partMap = new Map(parts.map((p) => [p.partId, p]));
+  const warnings: string[] = [];
+  for (const inst of instances) {
+    const part = partMap.get(inst.partId);
+    if (!part || (part.process ?? "print") !== "print") continue;
+    const m = inst.matrix16;
+    const pos = part.positions;
+    const idx = part.indices;
+    let overhangArea = 0;
+    let minZ = Infinity;
+    for (let i = 0; i < pos.length; i += 3) {
+      const wz = m[2] * pos[i] + m[6] * pos[i + 1] + m[10] * pos[i + 2] + m[14];
+      if (wz < minZ) minZ = wz;
+    }
+    const bedFloorZ = Number.isFinite(minZ) ? minZ + 0.8 : 0.8;
+    for (let t = 0; t < idx.length; t += 3) {
+      const i0 = idx[t] * 3, i1 = idx[t + 1] * 3, i2 = idx[t + 2] * 3;
+      const ax = m[0] * pos[i0] + m[4] * pos[i0 + 1] + m[8] * pos[i0 + 2] + m[12];
+      const ay = m[1] * pos[i0] + m[5] * pos[i0 + 1] + m[9] * pos[i0 + 2] + m[13];
+      const az = m[2] * pos[i0] + m[6] * pos[i0 + 1] + m[10] * pos[i0 + 2] + m[14];
+      const bx = m[0] * pos[i1] + m[4] * pos[i1 + 1] + m[8] * pos[i1 + 2] + m[12];
+      const by = m[1] * pos[i1] + m[5] * pos[i1 + 1] + m[9] * pos[i1 + 2] + m[13];
+      const bz = m[2] * pos[i1] + m[6] * pos[i1 + 1] + m[10] * pos[i1 + 2] + m[14];
+      const cx = m[0] * pos[i2] + m[4] * pos[i2 + 1] + m[8] * pos[i2 + 2] + m[12];
+      const cy = m[1] * pos[i2] + m[5] * pos[i2 + 1] + m[9] * pos[i2 + 2] + m[13];
+      const cz = m[2] * pos[i2] + m[6] * pos[i2 + 1] + m[10] * pos[i2 + 2] + m[14];
+      const triZ = (az + bz + cz) / 3;
+      if (triZ <= bedFloorZ) continue;
+      const ux = bx - ax, uy = by - ay, uz = bz - az;
+      const vx = cx - ax, vy = cy - ay, vz = cz - az;
+      const nx = uy * vz - uz * vy;
+      const ny = uz * vx - ux * vz;
+      const nz = ux * vy - uy * vx;
+      const len = Math.hypot(nx, ny, nz);
+      if (len > 1e-6 && nz / len < -0.5) {
+        overhangArea += len * 0.5;
+      }
+    }
+    if (overhangArea >= 45) {
+      warnings.push(
+        `"${inst.name}" has ~${Math.round(overhangArea)} mm² of steep (>60°) overhang above the build plate.`,
+      );
+    }
+  }
+  return warnings.slice(0, 6);
+}
 
 class AiRequestError extends Error {
   status: number;
@@ -172,6 +224,58 @@ export async function runMultimodalRefinementLoop(
     freshBuild: opts?.freshBuild,
     hasPins,
   }) === "new";
+
+  // Snapshot the pre-edit workbench state so clicking Stop mid-stream NEVER leaves a partial/broken model
+  const preLoopSnapshot =
+    !looksLikeNewObject && st.parts.length > 0
+      ? {
+          assemblyId: st.assemblyId,
+          projectTitle: st.projectTitle,
+          customSpec: st.customSpec ? structuredClone(st.customSpec) : null,
+          paramDefs: st.paramDefs,
+          params: { ...st.params },
+          userEditedParams: { ...st.userEditedParams },
+          parts: st.parts,
+          instances: st.instances,
+          overallBbox: st.overallBbox,
+          totalMassGrams: st.totalMassGrams,
+          featureSteps: st.featureSteps,
+          timelineStep: st.timelineStep,
+          diagnostics: st.diagnostics,
+          versions: st.versions,
+          activeVersion: st.activeVersion,
+        }
+      : null;
+
+  const restorePreLoopSnapshotIfNeeded = () => {
+    if (!preLoopSnapshot) return;
+    if (typeof window !== "undefined") {
+      (window as unknown as { __o3dPrebuiltSig?: string }).__o3dPrebuiltSig = JSON.stringify({
+        assemblyId: preLoopSnapshot.assemblyId,
+        params: preLoopSnapshot.params,
+        suppressedFeatures: useWorkbenchStore.getState().suppressedFeatures,
+        customSpec: preLoopSnapshot.customSpec,
+      });
+    }
+    useWorkbenchStore.setState({
+      assemblyId: preLoopSnapshot.assemblyId,
+      projectTitle: preLoopSnapshot.projectTitle,
+      customSpec: preLoopSnapshot.customSpec,
+      paramDefs: preLoopSnapshot.paramDefs,
+      params: preLoopSnapshot.params,
+      userEditedParams: preLoopSnapshot.userEditedParams,
+      parts: preLoopSnapshot.parts,
+      instances: preLoopSnapshot.instances,
+      overallBbox: preLoopSnapshot.overallBbox,
+      totalMassGrams: preLoopSnapshot.totalMassGrams,
+      featureSteps: preLoopSnapshot.featureSteps,
+      timelineStep: preLoopSnapshot.timelineStep,
+      diagnostics: preLoopSnapshot.diagnostics,
+      versions: preLoopSnapshot.versions,
+      activeVersion: preLoopSnapshot.activeVersion,
+      isBuilding: false,
+    });
+  };
 
   // Starting a genuinely new object task clears any previous model so a failure never leaves
   // an unrelated assembly on screen or lets follow-up prompts edit the wrong object.
@@ -694,7 +798,7 @@ export async function runMultimodalRefinementLoop(
             geometryMetrics: {
               overallBboxMm: actualDimsMm,
               partCount: buildRes.instances.length,
-              overhangWarnings: [],
+              overhangWarnings: computeOverhangWarnings(buildRes.parts, buildRes.instances),
               collisionWarnings: buildRes.diagnostics.map((d) => d.message),
               dimensionCompliance: dimCompliance?.feedbackLines ?? [],
             },
@@ -880,11 +984,24 @@ export async function runMultimodalRefinementLoop(
       });
       break;
     }
-  } catch (err) {
-    if (signal.aborted || isAbortError(err)) {
+
+    if (signal.aborted) {
+      restorePreLoopSnapshotIfNeeded();
       useWorkbenchStore.getState().addChatMessage({
         role: "assistant",
-        content: "Stopped generation.",
+        content: preLoopSnapshot
+          ? "Stopped generation and restored your previous model."
+          : "Stopped generation.",
+      });
+    }
+  } catch (err) {
+    if (signal.aborted || isAbortError(err)) {
+      restorePreLoopSnapshotIfNeeded();
+      useWorkbenchStore.getState().addChatMessage({
+        role: "assistant",
+        content: preLoopSnapshot
+          ? "Stopped generation and restored your previous model."
+          : "Stopped generation.",
       });
       return;
     }
