@@ -44,19 +44,19 @@ const STARTER_PROMPTS = [
 const WORKFLOW_MODES = [
   {
     title: "Parametric Editor + 3D Pin-to-Edit",
-    body: "Drag real dimension sliders and watch the Replicad/OpenCASCADE kernel rebuild the solid in milliseconds. Click any face to drop a numbered 3D pin, type what should change there, and the exact millimetre coordinate and surface normal go to the model with your instruction.",
+    body: "Drag real dimension sliders and watch the Manifold-3D WASM boolean kernel rebuild watertight solids in milliseconds, with OpenCASCADE (Replicad) handling STEP import and analytic B-Rep STEP export for custom builds. Click any face to drop a numbered 3D pin with exact millimetre coordinates and surface normal.",
   },
   {
-    title: "Try it — Physics Sandbox",
-    body: "Drop the finished assembly onto a sunlit oak desk and grab, throw and spin it under a real MuJoCo WASM solver. Multi-body joints run live, so a planetary gear train actually counter-rotates and a clamp actually grips.",
+    title: "Try it — MuJoCo 6-DOF Physics Sandbox",
+    body: "Drop the finished assembly onto a sunlit oak desk and grab, throw and bounce it under a real MuJoCo WASM rigid-body solver (`mj_step`), with automatic deterministic fallback if WebAssembly is unavailable.",
   },
   {
     title: "Build it — 28 FDM Printers & Keep-Out Zones",
     body: "Pick from 28 real printer profiles, see your parts packed across plates inside the true bed volume, and watch the CoreXY toolhead lay the model down layer by layer — with the slicer keep-out zones of machines like the Bambu Lab P1S drawn on the plate.",
   },
   {
-    title: "Stress Test — Anisotropic FEA",
-    body: "Load the part the way it will really be loaded and read a per-assembly stress heatmap, peak deflection and safety factor computed against FDM's anisotropic interlayer yield, not an idealised isotropic solid.",
+    title: "Stress Test — Nominal FDM Stress Estimate",
+    body: "Load built-in assemblies under declared load cases and read a closed-form nominal cantilever stress heatmap, peak deflection and safety factor computed against FDM's anisotropic Z-interlayer yield (an engineering estimate, not a solved FEA).",
   },
 ];
 

@@ -35,15 +35,18 @@ checked against 28 real printers, and exported as 3MF, STL, STEP AP242, 1:1 temp
 
 ## What this is
 
-Describe a part in a sentence and get a **real parametric solid** — not a mesh blob, not a render. The
-geometry is evaluated by a genuine B-Rep kernel running as WebAssembly in your browser, so every body is
+Describe a part in a sentence and get a **real parametric solid** — not an uneditable mesh blob, not a
+render. Interactive previews and CSG booleans (`add`, `subtract`, `intersect`, 2D polygon extrusions, and
+revolved profiles) are evaluated in your browser by **Manifold-3D WebAssembly**, while **Replicad
+(OpenCASCADE WASM)** handles STEP import and analytic B-Rep STEP export for custom builds — so every body is
 watertight, every dimension is a millimetre, and every export is manufacturable.
 
 Three things make it different from the usual "AI 3D" demo:
 
-**It is real CAD.** Replicad (OpenCASCADE) and Manifold-3D do the booleans, fillets and threads. Parts come
-out with named faces, crisp edges, a feature timeline, and parameters you can drag. A helical thread is a
-helical thread, not a cosmetic texture.
+**It is real parametric CAD.** Manifold-3D WASM executes live CSG booleans and Replicad (OpenCASCADE WASM)
+handles STEP import and analytic B-Rep STEP export (`CYLINDRICAL_SURFACE`, `CONICAL_SURFACE`, `PLANE`).
+Parts come out with named faces, crisp edges, a feature timeline, and parameters you can drag. A helical
+thread is a real geometric thread, not a cosmetic texture.
 
 **Your key never leaves your device.** There is no account and no server-side storage. You bring an API key
 from any of 18 providers, it lives in your browser's local storage, and it is attached to each request as a
@@ -65,7 +68,7 @@ open and build from.
 | **Zero-install browser workbench** | **Yes** (`open3dbuilds.com`) | Yes (web) | CLI / API | Desktop / CLI |
 | **Model-agnostic BYOK (18+ providers & Ollama)** | **Yes (browser-only)** | Single vendor | Single vendor | Local / API |
 | **No account / no server-side key storage** | **Yes** | Account required | Account / key | Local |
-| **Real B-Rep parametric solid kernel** | **Replicad + Manifold WASM** | Yes | Yes | Mesh / B-Rep |
+| **Parametric solid & CSG kernel** | **Manifold-3D + OpenCASCADE WASM** | Yes | Yes | Mesh / B-Rep |
 | **3D Pin-to-Edit (`[x,y,z]` + face normal)** | **Yes** | Chat only | No | No |
 | **Live 6-DOF MuJoCo physics sandbox** | **Yes** | Yes | No | No |
 | **28 FDM printers + slicer keep-out zones** | **Yes** | Basic | No | Basic |
@@ -188,9 +191,9 @@ back inside the pin's own popover.
 
 <img src="docs/media/try-it-desk.webp" width="880" alt="The phone stand in the MuJoCo physics sandbox on a desk">
 
-**Try it** drops the assembly into a MuJoCo WASM sandbox with its real masses and joint limits. Grab parts,
-throw them, watch a hinge actually hinge. If a press-fit is too loose or a strut too thin, it shows here
-before it shows on your printer.
+**Try it** drops the assembly onto an oak desk inside a **MuJoCo WASM (`mj_step`)** rigid-body sandbox with
+its real mass and tabletop friction (automatically falling back to a deterministic 6-DOF solver if WASM is
+unavailable). Grab parts, lift and toss them, or run scenario checks before printing.
 
 ### 3.4 Build it — the bed you actually own
 
@@ -245,9 +248,9 @@ localStorage BYOK config       ├─ content-addressed DAG cache  /api/vision/*
 | Layer | Choice | Why |
 | :-- | :-- | :-- |
 | Framework | Next.js 15 App Router, React 19, TypeScript 5.8 | Server components for a small landing page, client islands for the workbench |
-| Geometry | Replicad (OpenCASCADE) + Manifold-3D, both WASM | A real B-Rep kernel for fillets, threads and STEP; a fast mesh kernel for booleans |
+| Geometry | Manifold-3D + Replicad (OpenCASCADE), both WASM | Fast Manifold WASM booleans for live parametric builds; OpenCASCADE WASM for STEP import and analytic B-Rep STEP export |
 | Viewport | three.js + `@react-three/fiber` + `drei` | Studio-grade shading with an adaptive quality governor |
-| Physics | MuJoCo WASM | Real contact dynamics and joints, not a tween |
+| Physics | MuJoCo WASM (`mj_step`) + fallback | Real 6-DOF rigid-body contact dynamics in WASM, with deterministic fallback |
 | State | Zustand 5 | One store, no provider tree, trivially snapshot-able for version history |
 | Styling | Tailwind CSS v4 | No runtime, no theme object |
 | AI | Vercel AI SDK v5 | One interface over three wire protocols |
@@ -282,7 +285,7 @@ Every importer runs in your browser. Nothing is uploaded.
 | **3MF** (`.3mf`) | Bambu Studio · OrcaSlicer · PrusaSlicer · Cura | Multi-plate layout with per-part walls, infill and layer height baked in |
 | **Binary STL** (`.stl`) | Any slicer | Watertight mesh in your chosen unit system |
 | **Shop ZIP** (`.zip`) | Print farms & machine shops | Deduplicated flattened STL per unique part, plus a bill of materials |
-| **STEP AP242** (`.step`) | SolidWorks · Fusion 360 · FreeCAD | ISO 10303-21 solid interchange |
+| **STEP AP242** (`.step`) | SolidWorks · Fusion 360 · FreeCAD | Analytic OpenCASCADE B-Rep (`CYLINDRICAL_SURFACE`/`PLANE`) for custom specs; watertight shared-edge faceted AP242 solids for mesh/procedural builds |
 | **1:1 template** (`.svg`) | Paper, for marking out | True-scale outlines, hole crosshairs with diameters, part labels, and a 50 mm calibration square |
 | **Offline kit** (`-kit.zip`) | Anyone, anywhere | See below |
 

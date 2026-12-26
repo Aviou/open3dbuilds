@@ -6,6 +6,8 @@ import type {
   FuzzParamLimitsResponse,
   KernelBuildRequest,
   KernelBuildResponse,
+  StepExportRequest,
+  StepExportResponse,
   StepImportRequest,
   StepImportResponse,
 } from "@/workers/protocol";
@@ -43,6 +45,8 @@ export class CadKernelSupervisor {
   private pendingFuzz = new Map<string, (res: FuzzParamLimitsResponse) => void>();
   /** In-flight STEP imports, keyed by requestId. */
   private pendingStep = new Map<string, (res: StepImportResponse) => void>();
+  /** In-flight analytic B-Rep STEP exports, keyed by requestId. */
+  private pendingStepExport = new Map<string, (res: StepExportResponse) => void>();
 
   private ensureWorker(): Worker | null {
     if (typeof window === "undefined" || typeof Worker === "undefined") return null;
@@ -52,7 +56,9 @@ export class CadKernelSupervisor {
       const w = new Worker(new URL("../../workers/cad-kernel.worker.ts", import.meta.url), {
         type: "module",
       });
-      w.onmessage = (ev: MessageEvent<KernelBuildResponse | FuzzParamLimitsResponse | StepImportResponse>) => {
+      w.onmessage = (
+        ev: MessageEvent<KernelBuildResponse | FuzzParamLimitsResponse | StepImportResponse | StepExportResponse>,
+      ) => {
         const res = ev.data;
         if (!res) return;
         if (res.type === "step_import_result") {
@@ -60,6 +66,13 @@ export class CadKernelSupervisor {
           if (!resolveStep) return;
           this.pendingStep.delete(res.requestId);
           resolveStep(res);
+          return;
+        }
+        if (res.type === "step_export_result") {
+          const resolveExport = this.pendingStepExport.get(res.requestId);
+          if (!resolveExport) return;
+          this.pendingStepExport.delete(res.requestId);
+          resolveExport(res);
           return;
         }
         if (res.type === "fuzz_param_limits_result") {
@@ -110,6 +123,15 @@ export class CadKernelSupervisor {
       });
     }
     this.pendingStep.clear();
+    for (const resolveExp of this.pendingStepExport.values()) {
+      resolveExp({
+        type: "step_export_result",
+        requestId: "",
+        ok: false,
+        error: "The CAD kernel worker restarted during STEP export.",
+      });
+    }
+    this.pendingStepExport.clear();
 
     // Retry pending requests once on a fresh worker (or fallback inline if second failure)
     const inflight = Array.from(this.pending.values());
@@ -207,6 +229,41 @@ export class CadKernelSupervisor {
     });
   }
 
+  /**
+   * Exports a CustomAssemblySpec via OpenCASCADE (Replicad) as true analytic B-Rep STEP.
+   */
+  public exportAnalyticStep(
+    req: Omit<StepExportRequest, "type" | "requestId">,
+    timeoutMs = 120_000,
+  ): Promise<StepExportResponse> {
+    const worker = this.ensureWorker();
+    const requestId = `stepexp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    if (!worker) {
+      return Promise.resolve({
+        type: "step_export_result",
+        requestId,
+        ok: false,
+        error: "Analytic STEP export requires Web Workers.",
+      });
+    }
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingStepExport.delete(requestId);
+        resolve({
+          type: "step_export_result",
+          requestId,
+          ok: false,
+          error: "OpenCASCADE STEP export timed out.",
+        });
+      }, timeoutMs);
+      this.pendingStepExport.set(requestId, (res) => {
+        clearTimeout(timer);
+        resolve(res);
+      });
+      worker.postMessage({ ...req, type: "export_step", requestId } satisfies StepExportRequest);
+    });
+  }
+
   private dispatch(req: KernelBuildRequest, retried: boolean): Promise<KernelBuildResponse> {
     const worker = this.ensureWorker();
     if (!worker) {
@@ -287,6 +344,7 @@ export class CadKernelSupervisor {
     this.pending.clear();
     this.pendingFuzz.clear();
     this.pendingStep.clear();
+    this.pendingStepExport.clear();
     if (this.worker) {
       this.worker.terminate();
       this.worker = null;

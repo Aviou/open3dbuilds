@@ -35,13 +35,16 @@
 
 ## 这是什么
 
-用一句话描述一个零件，得到的是**真正的参数化实体**——不是网格团，也不是渲染图。几何由在浏览器里以
-WebAssembly 运行的真实 B-Rep 内核求解，因此每个实体都水密、每个尺寸都是毫米、每份导出都能直接拿去制造。
+用一句话描述一个零件，得到的是**真正的参数化实体**——不是不可编辑的网格团，也不是渲染图。实时建模、
+2D 轮廓拉伸/旋转与 CSG 布尔运算（`add` / `subtract` / `intersect`）在浏览器中由 **Manifold-3D WebAssembly**
+求值，**Replicad（OpenCASCADE WASM）** 负责 STEP 导入与自定义模型的解析 B-Rep STEP 导出，因此每个实体都水密、
+每个尺寸都是毫米、每份导出都能直接拿去制造。
 
 它和常见的「AI 3D」演示有三点不同：
 
-**它是真 CAD。** 布尔、倒角和螺纹由 Replicad（OpenCASCADE）与 Manifold-3D 完成。零件带有命名面、清晰的
-CAD 边、特征时间线和可拖动的参数。螺旋螺纹就是真的螺旋螺纹，不是贴图。
+**它是真参数化 CAD。** Manifold-3D WASM 执行实时布尔运算，Replicad（OpenCASCADE WASM）提供 STEP 导入与
+包含真实解析曲面（`CYLINDRICAL_SURFACE` / `CONICAL_SURFACE` / `PLANE`）的原生 B-Rep STEP 导出。零件带有命名面、
+清晰的 CAD 边、特征时间线和可拖动的参数，螺旋螺纹就是真实的几何螺纹，不是贴图。
 
 **密钥永远不离开你的设备。** 没有账号，服务端不存任何东西。你自带 18 家服务商之一的 API Key，它保存在浏览器
 的本地存储里，只作为请求头随单次调用转发给上游，用完即弃。所有不需要模型的功能——范例、滑块、物理、打印检查、
@@ -61,7 +64,7 @@ CAD 边、特征时间线和可拖动的参数。螺旋螺纹就是真的螺旋�
 | **零安装浏览器工作台** | **是**（`open3dbuilds.com`） | 是（Web） | CLI / API | 桌面 / CLI |
 | **多模型 BYOK（18+ 服务商含 DeepSeek / Ollama）** | **是（纯浏览器本地）** | 单一厂商 | 单一厂商 | 本地 / API |
 | **免登录 / 服务端 0 存密钥** | **是** | 需登录账号 | 需账号/Key | 本地 |
-| **真实 B-Rep 参数化实体内核** | **Replicad + Manifold WASM** | 是 | 是 | Mesh / B-Rep |
+| **参数化实体与 CSG 布尔内核** | **Manifold-3D + OpenCASCADE WASM** | 是 | 是 | Mesh / B-Rep |
 | **3D Pin-to-Edit（点模型带三维坐标与法线改图）** | **是** | 仅聊天 | 无 | 无 |
 | **MuJoCo 6 自由度实时物理沙盒** | **是** | 是 | 无 | 无 |
 | **28 款 FDM 打印机 + 切刀禁打区可视化** | **是** | 基础 | 无 | 基础 |
@@ -176,8 +179,8 @@ pnpm start            # 启动生产构建
 
 <img src="docs/media/try-it-desk.webp" width="880" alt="手机支架在 MuJoCo 物理沙盒的桌面上">
 
-**Try it** 把装配体连同真实质量和关节限位一起丢进 MuJoCo WASM 沙盒。你可以抓取、抛掷零件，看铰链真的转起来。
-压配太松、支撑筋太薄，都会在这里暴露，而不是在你的打印机上。
+**Try it** 把装配体连同真实质量与桌面摩擦系数放进 **MuJoCo WASM（`mj_step`）** 刚体物理沙盒（WASM 不可用时
+自动回退到确定性 6-DOF 求解器）。你可以抓取、抬起、抛掷零件，或在打印前运行场景检查。
 
 ### 3.4 Build it —— 你手上那台真实的打印机
 
@@ -228,9 +231,9 @@ localStorage BYOK 配置         ├─ 内容寻址 DAG 缓存              /ap
 | 层 | 选型 | 原因 |
 | :-- | :-- | :-- |
 | 框架 | Next.js 15 App Router、React 19、TypeScript 5.8 | 首页用服务端组件保持轻量，工作台用客户端孤岛 |
-| 几何 | Replicad（OpenCASCADE）+ Manifold-3D，均为 WASM | 真 B-Rep 内核负责倒角、螺纹与 STEP；快速网格内核负责布尔 |
+| 几何 | Manifold-3D + Replicad（OpenCASCADE），均为 WASM | Manifold WASM 负责实时参数化与布尔；OpenCASCADE WASM 负责 STEP 导入与解析 B-Rep STEP 导出 |
 | 视口 | three.js + `@react-three/fiber` + `drei` | 影棚级着色，并带自适应画质调度 |
-| 物理 | MuJoCo WASM | 真实接触动力学与关节，不是补间动画 |
+| 物理 | MuJoCo WASM（`mj_step`）+ 回退求解器 | 真实 6-DOF 刚体接触动力学求解，WASM 不可用时平滑回退 |
 | 状态 | Zustand 5 | 单一 store，无 Provider 树，版本历史可直接快照 |
 | 样式 | Tailwind CSS v4 | 无运行时，无主题对象 |
 | AI | Vercel AI SDK v5 | 用一套接口覆盖三种传输协议 |
@@ -264,7 +267,7 @@ localStorage BYOK 配置         ├─ 内容寻址 DAG 缓存              /ap
 | **3MF**（`.3mf`） | 拓竹 Studio · OrcaSlicer · PrusaSlicer · Cura | 多盘排版，逐零件写入壁数、填充率与层高 |
 | **二进制 STL**（`.stl`） | 任意切片软件 | 所选单位制下的水密网格 |
 | **车间 ZIP**（`.zip`） | 打印农场与加工厂 | 每种零件一个去重压平后的 STL，外加物料清单 |
-| **STEP AP242**（`.step`） | SolidWorks · Fusion 360 · FreeCAD | ISO 10303-21 实体交换格式 |
+| **STEP AP242**（`.step`） | SolidWorks · Fusion 360 · FreeCAD | 自定义模型走 OpenCASCADE 原生解析 B-Rep 导出（真圆柱/圆锥/平面）；网格与程序化装配导出水密共享边 faceted AP242 实体 |
 | **1:1 模板**（`.svg`） | 打印到纸上画线 | 实际尺寸轮廓、带直径标注的孔十字线、零件标签，以及一个 50 mm 校准方块 |
 | **离线工具包**（`-kit.zip`） | 任何人，任何地方 | 见下 |
 

@@ -13,9 +13,12 @@ import {
   type PackedPartMesh,
   type PartInstance,
   type ParamLimitResult,
+  type StepExportRequest,
+  type StepExportResponse,
   type StepImportRequest,
   type StepImportResponse,
 } from "./protocol";
+import { exportCustomSpecToAnalyticStep, type ReplicadLike } from "@/lib/kernel/exporters/export-step-brep";
 import {
   ContentAddressedDagCache,
   clonePackedPartForTransfer,
@@ -57,6 +60,44 @@ function wasmCandidates(kind: "manifold" | "replicad"): string[] {
 let manifoldApi: ManifoldApi | null = null;
 let manifoldLoading: Promise<ManifoldApi | null> | null = null;
 let replicadReady = false;
+let replicadInstance: (ReplicadLike & { importSTEP: (blob: Blob) => Promise<{ mesh: (opts: { tolerance: number; angularTolerance: number }) => { vertices: number[]; triangles: number[] } }> }) | null = null;
+let replicadLoading: Promise<typeof replicadInstance> | null = null;
+
+async function ensureReplicad(): Promise<typeof replicadInstance> {
+  if (replicadInstance) return replicadInstance;
+  if (replicadLoading) return replicadLoading;
+  replicadLoading = (async () => {
+    const [replicad, ocModule] = await Promise.all([
+      import("replicad"),
+      import("replicad-opencascadejs/src/replicad_single.js"),
+    ]);
+    const factory = (ocModule as unknown as {
+      default: (opts: { locateFile: () => string }) => Promise<unknown>;
+    }).default;
+    let oc: unknown = null;
+    let lastOcErr: unknown = null;
+    for (const url of wasmCandidates("replicad")) {
+      try {
+        oc = await factory({ locateFile: () => url });
+        break;
+      } catch (err) {
+        lastOcErr = err;
+      }
+    }
+    if (!oc) throw lastOcErr ?? new Error("Failed to load OpenCASCADE WebAssembly binary.");
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    replicad.setOC(oc as any);
+    replicadReady = true;
+    replicadInstance = replicad as unknown as typeof replicadInstance;
+    return replicadInstance;
+  })();
+  try {
+    return await replicadLoading;
+  } catch (err) {
+    replicadLoading = null;
+    throw err;
+  }
+}
 
 async function ensureManifoldWasm(): Promise<ManifoldApi | null> {
   if (manifoldApi) return manifoldApi;
@@ -257,27 +298,8 @@ async function handleStepImport(req: StepImportRequest): Promise<void> {
   }
 
   try {
-    const [replicad, ocModule] = await Promise.all([
-      import("replicad"),
-      import("replicad-opencascadejs/src/replicad_single.js"),
-    ]);
-    const factory = (ocModule as unknown as {
-      default: (opts: { locateFile: () => string }) => Promise<unknown>;
-    }).default;
-    let oc: unknown = null;
-    let lastOcErr: unknown = null;
-    for (const url of wasmCandidates("replicad")) {
-      try {
-        oc = await factory({ locateFile: () => url });
-        break;
-      } catch (err) {
-        lastOcErr = err;
-      }
-    }
-    if (!oc) throw lastOcErr ?? new Error("Failed to load OpenCASCADE WebAssembly binary.");
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    replicad.setOC(oc as any);
-    replicadReady = true;
+    const replicad = await ensureReplicad();
+    if (!replicad) throw new Error("Failed to initialize OpenCASCADE WebAssembly binary.");
 
     const shape = await replicad.importSTEP(new Blob([req.source], { type: "application/step" }));
     const mesh = shape.mesh({ tolerance: req.toleranceMm ?? 0.05, angularTolerance: 20 });
@@ -309,6 +331,30 @@ async function handleStepImport(req: StepImportRequest): Promise<void> {
   }
 }
 
+async function handleStepExport(req: StepExportRequest): Promise<void> {
+  try {
+    const replicad = await ensureReplicad();
+    if (!replicad) throw new Error("OpenCASCADE WASM unavailable.");
+    const { bytes, solidCount } = await exportCustomSpecToAnalyticStep(replicad, req.customSpec, req.params);
+    const res: StepExportResponse = {
+      type: "step_export_result",
+      requestId: req.requestId,
+      ok: true,
+      bytes,
+      solidCount,
+    };
+    self.postMessage(res, collectTransferables(res));
+  } catch (err) {
+    const res: StepExportResponse = {
+      type: "step_export_result",
+      requestId: req.requestId,
+      ok: false,
+      error: err instanceof Error ? err.message : "OpenCASCADE STEP export failed.",
+    };
+    self.postMessage(res);
+  }
+}
+
 self.onmessage = async (event: MessageEvent<KernelWorkerRequest>) => {
   const message = event.data;
   if (!message) return;
@@ -319,6 +365,10 @@ self.onmessage = async (event: MessageEvent<KernelWorkerRequest>) => {
   }
   if (message.type === "import_step") {
     await handleStepImport(message);
+    return;
+  }
+  if (message.type === "export_step") {
+    await handleStepExport(message);
     return;
   }
   if (message.type !== "build") return;

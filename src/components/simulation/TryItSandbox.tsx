@@ -323,7 +323,11 @@ export function TryItScene3D() {
         const nowMs = performance.now();
         if (nowMs - readoutCooldownRef.current > 165 && frame.readoutText) {
           readoutCooldownRef.current = nowMs;
-          setTryItReadoutText(frame.readoutText);
+          const engineTag = frame.mujocoWasmLoaded ? "MuJoCo" : "Fallback";
+          const txt = frame.readoutText.includes("MuJoCo") || frame.readoutText.includes("Fallback")
+            ? frame.readoutText
+            : `${frame.readoutText} · ${engineTag}`;
+          setTryItReadoutText(txt);
         }
       };
       w.postMessage({

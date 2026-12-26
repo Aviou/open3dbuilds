@@ -17,6 +17,7 @@ import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import { buildBinaryStl, buildShopStlZip } from "@/lib/kernel/exporters/export-stl";
 import { buildMultiSlicer3mf } from "@/lib/kernel/exporters/export-3mf";
 import { buildStepAp242, downloadBinaryFile } from "@/lib/kernel/exporters/export-step";
+import { getCadKernelSupervisor } from "@/lib/kernel/supervisor";
 import { SHOWCASE_ASSEMBLIES } from "@/lib/kernel/showcase-assemblies";
 import { buildCustomBuildPlan } from "@/lib/kernel/custom-metadata";
 import { getPrinter, groupedPrinters } from "@/lib/printers/catalog";
@@ -44,6 +45,8 @@ export function ExportMenu({
   }, [openSignal]);
   const projectTitle = useWorkbenchStore((s) => s.projectTitle);
   const assemblyId = useWorkbenchStore((s) => s.assemblyId);
+  const customSpec = useWorkbenchStore((s) => s.customSpec);
+  const params = useWorkbenchStore((s) => s.params);
   const parts = useWorkbenchStore((s) => s.parts);
   const instances = useWorkbenchStore((s) => s.instances);
   const unitSystem = useWorkbenchStore((s) => s.unitSystem);
@@ -156,6 +159,29 @@ export function ExportMenu({
         downloadBinaryFile(bytes, `${slug}-for-shop.zip`, "application/zip");
         showToast(`Exported ${slug}-for-shop.zip (deduplicated flattened STLs + notes)`);
       } else if (fmt === "step") {
+        // For AI-authored parametric specs, attempt true analytic OpenCASCADE B-Rep STEP first
+        // (exact CYLINDRICAL_SURFACE / CONICAL_SURFACE / PLANE solids), falling back cleanly to
+        // watertight shared-edge faceted AP242 STEP for mesh-only or procedural assemblies.
+        if (customSpec && !onlyPartIds) {
+          showToast("Exporting analytic B-Rep STEP via OpenCASCADE…");
+          void getCadKernelSupervisor()
+            .exportAnalyticStep({ customSpec, params })
+            .then((res) => {
+              if (res.ok && res.bytes && res.bytes.byteLength > 0) {
+                downloadBinaryFile(res.bytes, `${slug}.step`, "application/step");
+                showToast(
+                  `Exported ${slug}.step (OpenCASCADE analytic B-Rep · ${(res.bytes.byteLength / 1024).toFixed(0)} KB)`,
+                );
+              } else {
+                const bytes = buildStepAp242(projectTitle, parts, exportInstances);
+                downloadBinaryFile(bytes, `${slug}.step`, "application/step");
+                showToast(
+                  `Exported ${slug}.step (AP242 faceted solid · ${(bytes.byteLength / 1024).toFixed(0)} KB)`,
+                );
+              }
+            });
+          return;
+        }
         const bytes = buildStepAp242(projectTitle, parts, exportInstances);
         downloadBinaryFile(bytes, `${slug}.step`, "application/step");
         showToast(`Exported ${slug}.step (AP242 faceted solid · ${(bytes.byteLength / 1024).toFixed(0)} KB)`);
@@ -234,9 +260,13 @@ export function ExportMenu({
             >
               <FileCode2 className="mt-0.5 h-4 w-4 shrink-0 text-[#00000099]" />
               <div>
-                <div className="text-[13px] font-medium text-[#000000e6]">STEP (AP242 faceted)</div>
+                <div className="text-[13px] font-medium text-[#000000e6]">
+                  STEP {customSpec ? "(B-Rep / AP242)" : "(AP242 faceted)"}
+                </div>
                 <div className="text-[11px] text-[#00000080]">
-                  Watertight tessellated solid for FreeCAD, Fusion, SolidWorks
+                  {customSpec
+                    ? "Analytic OpenCASCADE B-Rep solid for FreeCAD, Fusion, SolidWorks"
+                    : "Watertight tessellated solid for FreeCAD, Fusion, SolidWorks"}
                 </div>
               </div>
             </button>

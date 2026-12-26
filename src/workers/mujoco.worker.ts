@@ -13,6 +13,7 @@
 // interactive on devices where the WASM module cannot be instantiated.
 
 import { ASSEMBLY_BODY_ID } from "./protocol";
+import { MujocoWorld, type MujocoBodyConfig, type MujocoModule } from "@/lib/physics/mujoco-sim";
 
 interface DynamicBodySpec {
   id: string;
@@ -326,55 +327,67 @@ function allBodies(): RigidBody[] {
   return [assemblyBody, ...bodies.values()];
 }
 
-function buildMjcfXml(id: string, massKg: number, props: DynamicBodySpec[]): string {
-  const halfH = id === "desk-figurine" ? 0.062 : 0.072;
-  const halfW = id === "desk-figurine" ? 0.037 : 0.048;
-  const propBodies = props
-    .map((p) => {
-      const r = (p.radiusMm / 1000).toFixed(4);
-      const hz = (Math.max(4, p.heightMm) / 2000).toFixed(4);
-      const z = ((p.originMm[2] + p.heightMm * 0.5) / 1000).toFixed(4);
-      return `    <body name="${p.id}" pos="${(p.originMm[0] / 1000).toFixed(4)} ${(p.originMm[1] / 1000).toFixed(4)} ${z}">
-      <freejoint name="${p.id}_free"/>
-      <inertial pos="0 0 0" mass="${(p.massGrams / 1000).toFixed(4)}" diaginertia="0.00002 0.00002 0.00002"/>
-      <geom name="${p.id}_geom" type="cylinder" size="${r} ${hz}" friction="${p.friction.toFixed(3)} 0.005 0.0001"/>
-    </body>`;
-    })
-    .join("\n");
+let mujocoModule: MujocoModule | null = null;
+let mujocoWorld: MujocoWorld | null = null;
+let mujocoBooting: Promise<MujocoModule | null> | null = null;
 
-  return `<mujoco model="open3dbuilds_${id}">
-  <option timestep="0.004" gravity="0 0 -9.81" integrator="implicitfast"/>
-  <worldbody>
-    <geom name="oak_desk" type="plane" size="1 1 0.05" friction="0.45 0.005 0.0001"/>
-    <body name="cad_assembly" pos="0 0 ${halfH.toFixed(4)}">
-      <freejoint name="root"/>
-      <inertial pos="0 0 -0.015" mass="${massKg.toFixed(4)}" diaginertia="0.0003 0.0003 0.0002"/>
-      <geom name="assembly_box" type="box" size="${halfW.toFixed(4)} ${halfW.toFixed(4)} ${halfH.toFixed(4)}" friction="0.52 0.005 0.0001"/>
-    </body>
-${propBodies}
-  </worldbody>
-  <equality>
-    <weld name="mouse_drag_weld" body1="cad_assembly" active="false"/>
-  </equality>
-</mujoco>`;
+function buildMujocoConfigs(): MujocoBodyConfig[] {
+  return [
+    {
+      id: ASSEMBLY_BODY_ID,
+      originMm: assemblyBody.spec.originMm,
+      radiusMm: assemblyBody.spec.radiusMm,
+      heightMm: assemblyBody.spec.heightMm,
+      massGrams: assemblyBody.spec.massGrams,
+      friction: assemblyBody.spec.friction,
+      shape: "box",
+    },
+    ...Array.from(bodies.values()).map((b) => ({
+      id: b.id,
+      originMm: b.spec.originMm,
+      radiusMm: b.spec.radiusMm,
+      heightMm: b.spec.heightMm,
+      massGrams: b.spec.massGrams,
+      friction: b.spec.friction,
+      shape: "cylinder" as const,
+    })),
+  ];
 }
 
-async function tryBootMujocoWasm(props: DynamicBodySpec[]): Promise<void> {
+function rebuildMujocoWorld(): void {
+  if (!mujocoModule) return;
   try {
-    const mod = await import("mujoco-js");
-    const loadMujoco = (
-      mod as unknown as { default: () => Promise<{ FS: { writeFile: (p: string, d: string) => void } }> }
-    ).default;
-    if (typeof loadMujoco === "function") {
-      const mj = await loadMujoco();
-      if (mj?.FS) {
-        mj.FS.writeFile("/working.xml", buildMjcfXml(assemblyId, assemblyMassKg, props));
-        mujocoLoaded = true;
-      }
-    }
+    mujocoWorld?.dispose();
+    mujocoWorld = new MujocoWorld(mujocoModule, assemblyId, buildMujocoConfigs());
+    mujocoLoaded = true;
   } catch {
+    mujocoWorld = null;
     mujocoLoaded = false;
   }
+}
+
+async function tryBootMujocoWasm(): Promise<MujocoModule | null> {
+  if (mujocoModule) return mujocoModule;
+  if (mujocoBooting) return mujocoBooting;
+  mujocoBooting = (async () => {
+    try {
+      const mod = await import("mujoco-js");
+      const loadMujoco = (mod as unknown as { default: () => Promise<MujocoModule> }).default;
+      if (typeof loadMujoco === "function") {
+        const mj = await loadMujoco();
+        if (mj?.FS && mj.MjModel && mj.MjData && typeof mj.mj_step === "function") {
+          mujocoModule = mj;
+          rebuildMujocoWorld();
+          return mj;
+        }
+      }
+      return null;
+    } catch {
+      mujocoLoaded = false;
+      return null;
+    }
+  })();
+  return mujocoBooting;
 }
 
 /** Desk props that are grabbable by default when the host does not register its own set. */
@@ -397,6 +410,7 @@ function resetSim(kind: string, slider: number): void {
   lastGrabTarget = null;
   assemblyBody.reset();
   for (const b of bodies.values()) b.reset();
+  mujocoWorld?.reset();
   tiltDeg = 0;
   tiltVel = 0;
   slideX = 0;
@@ -472,8 +486,8 @@ function resolveBodyCollisions(): number {
   return impact;
 }
 
-void tryBootMujocoWasm(DEFAULT_PROP_BODIES);
 registerBodies(DEFAULT_PROP_BODIES);
+void tryBootMujocoWasm();
 
 self.onmessage = (ev: MessageEvent<IncomingMsg>) => {
   const msg = ev.data;
@@ -492,6 +506,7 @@ self.onmessage = (ev: MessageEvent<IncomingMsg>) => {
       friction: 0.48,
     });
     registerBodies(msg.bodies ?? DEFAULT_PROP_BODIES);
+    rebuildMujocoWorld();
     resetSim(msg.sceneKind, msg.sliderValue);
     return;
   }
@@ -521,6 +536,7 @@ self.onmessage = (ev: MessageEvent<IncomingMsg>) => {
           Math.max(-420, Math.min(420, msg.angularVelDegPerSec[2])),
         ]
       : [body.vel[1] * 0.16, -body.vel[0] * 0.16, (body.vel[0] - body.vel[1]) * 0.08];
+    mujocoWorld?.setBodyState(body.id, body.pos, body.rot, body.vel, body.angVel);
     return;
   }
 
@@ -537,6 +553,7 @@ self.onmessage = (ev: MessageEvent<IncomingMsg>) => {
     body.peakAltitudeMm = 138;
     body.maxTiltDeg = 22;
     maxObservedTilt = 22;
+    mujocoWorld?.setBodyState(body.id, body.pos, body.rot, body.vel, body.angVel);
     return;
   }
 
@@ -555,46 +572,69 @@ self.onmessage = (ev: MessageEvent<IncomingMsg>) => {
     // --- 1. Active spring-damper hand weld -------------------------------------------------
     if (grabbed && msg.grabTargetMm) {
       grabbedBodyId = grabbed.id;
+      grabbed.awake = true;
       // Pointer target arrives in world mm; convert to this body's local offset space.
       const gx = Math.max(-360, Math.min(360, msg.grabTargetMm[0])) - grabbed.spec.originMm[0];
       const gy = Math.max(-210, Math.min(280, msg.grabTargetMm[1])) - grabbed.spec.originMm[1];
       const gz = Math.max(4, Math.min(260, msg.grabTargetMm[2])) - grabbed.spec.originMm[2];
       lastGrabTarget = [gx, gy, gz];
-      grabbed.applyGrab(lastGrabTarget, dt);
-
-      const spdMs = Math.hypot(grabbed.vel[0], grabbed.vel[1], grabbed.vel[2]) / 1000;
-      readoutText = `Grabbed · Lift ${grabbed.worldZ().toFixed(0)} mm · Vel ${spdMs.toFixed(2)} m/s · Release to throw!`;
+      if (!mujocoWorld) {
+        grabbed.applyGrab(lastGrabTarget, dt);
+      }
     }
 
-    // --- 2. Ballistic integration for every awake body (2 substeps for crisp contacts) -------
+    // --- 2. Real MuJoCo WASM `mj_step` solver (or deterministic fallback if WASM unavailable) ---
     const anyAwake = allBodies().some((b) => b.awake);
     if (anyAwake) {
-      const subSteps = 2;
-      const h = dt / subSteps;
-      for (let s = 0; s < subSteps; s++) {
-        for (const body of allBodies()) {
-          if (!body.awake || body === grabbed) continue;
-          impactIntensity = Math.max(impactIntensity, body.integrate(h));
-        }
-        impactIntensity = Math.max(impactIntensity, resolveBodyCollisions());
-      }
-      // Let fully settled props go back to sleep so they stop costing solver time.
-      for (const body of allBodies()) {
-        if (body !== grabbed && body.awake && body.settled()) {
-          body.vel = [0, 0, 0];
-          body.angVel = [0, 0, 0];
-          if (body !== assemblyBody) body.awake = false;
-        }
-      }
-      maxObservedTilt = Math.max(maxObservedTilt, assemblyBody.maxTiltDeg);
+      if (mujocoWorld) {
+        const res = mujocoWorld.step(
+          dt,
+          grabbed && lastGrabTarget ? { bodyId: grabbed.id, targetOffsetMm: lastGrabTarget } : null,
+        );
+        impactIntensity = Math.max(impactIntensity, res.impactIntensity);
 
-      if (!grabbed) {
+        // Read every body's solved pose & velocity straight out of MuJoCo `data.qpos` / `data.qvel`
+        for (const body of allBodies()) {
+          const state = mujocoWorld.readBody(body.id);
+          if (!state) continue;
+          body.pos = state.offsetMm;
+          body.rot = state.rotDeg;
+          body.vel = state.velMmPerSec;
+          body.peakAltitudeMm = Math.max(body.peakAltitudeMm, body.worldZ());
+          body.maxTiltDeg = Math.max(body.maxTiltDeg, Math.hypot(body.rot[0], body.rot[1]));
+        }
+        maxObservedTilt = Math.max(maxObservedTilt, assemblyBody.maxTiltDeg);
+      } else {
+        const subSteps = 2;
+        const h = dt / subSteps;
+        for (let s = 0; s < subSteps; s++) {
+          for (const body of allBodies()) {
+            if (!body.awake || body === grabbed) continue;
+            impactIntensity = Math.max(impactIntensity, body.integrate(h));
+          }
+          impactIntensity = Math.max(impactIntensity, resolveBodyCollisions());
+        }
+        for (const body of allBodies()) {
+          if (body !== grabbed && body.awake && body.settled()) {
+            body.vel = [0, 0, 0];
+            body.angVel = [0, 0, 0];
+            if (body !== assemblyBody) body.awake = false;
+          }
+        }
+        maxObservedTilt = Math.max(maxObservedTilt, assemblyBody.maxTiltDeg);
+      }
+
+      if (grabbed) {
+        const spdMs = Math.hypot(grabbed.vel[0], grabbed.vel[1], grabbed.vel[2]) / 1000;
+        readoutText = `Grabbed · Lift ${grabbed.worldZ().toFixed(0)} mm · Vel ${spdMs.toFixed(2)} m/s · Release to throw!`;
+      } else {
         const speedMs = Math.hypot(assemblyBody.vel[0], assemblyBody.vel[1], assemblyBody.vel[2]) / 1000;
-        const settled = assemblyBody.pos[2] < 1.0 && speedMs < 0.04;
+        const settled = assemblyBody.pos[2] < 1.5 && speedMs < 0.05;
         const upright = Math.hypot(assemblyBody.rot[0], assemblyBody.rot[1]) < 32;
+        const solverTag = mujocoWorld ? "MuJoCo WASM" : "6-DOF Fallback";
         readoutText = settled
-          ? `6-DOF Throw Settled · Peak ${assemblyBody.peakAltitudeMm.toFixed(0)} mm · ${upright ? "Upright PASS" : "Toppled"}`
-          : `6-DOF Ballistic · Alt ${assemblyBody.worldZ().toFixed(0)} mm · ${speedMs.toFixed(2)} m/s`;
+          ? `${solverTag} Settled · Peak ${assemblyBody.peakAltitudeMm.toFixed(0)} mm · ${upright ? "Upright PASS" : "Toppled"}`
+          : `${solverTag} · Alt ${assemblyBody.worldZ().toFixed(0)} mm · ${speedMs.toFixed(2)} m/s`;
       }
     }
 

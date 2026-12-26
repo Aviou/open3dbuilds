@@ -222,20 +222,54 @@ export interface StepImportResponse {
   meshes: Array<{ name: string; positions: Float32Array; indices: Uint32Array }>;
 }
 
-export type KernelWorkerRequest = KernelBuildRequest | FuzzParamLimitsRequest | StepImportRequest;
+export interface StepExportRequest {
+  type: "export_step";
+  requestId: string;
+  customSpec: CustomAssemblySpec;
+  params: Record<string, number>;
+}
+
+export interface StepExportResponse {
+  type: "step_export_result";
+  requestId: string;
+  ok: boolean;
+  error?: string;
+  bytes?: Uint8Array;
+  solidCount?: number;
+}
+
+export type KernelWorkerRequest =
+  | KernelBuildRequest
+  | FuzzParamLimitsRequest
+  | StepImportRequest
+  | StepExportRequest;
 
 export interface CustomPrimitiveSpec {
   id: string;
   name: string;
-  kind: "box" | "cylinder" | "sphere" | "rounded_box" | "capsule" | "torus" | "cone" | "sdf_gyroid";
-  operation?: "add" | "subtract";
-  /** Optional list of additive primitive IDs this subtract operation targets. */
+  kind:
+    | "box"
+    | "cylinder"
+    | "sphere"
+    | "rounded_box"
+    | "capsule"
+    | "torus"
+    | "cone"
+    | "sdf_gyroid"
+    | "extrude_polygon"
+    | "revolve_profile";
+  operation?: "add" | "subtract" | "intersect";
+  /** Optional list of additive primitive IDs this subtract/intersect operation targets. */
   targetIds?: string[];
   /** 3D geometric CENTER [cx, cy, cz] in mm (Z-up). */
   position: [number, number, number];
   rotationDeg?: [number, number, number];
   /** Full exterior dimensions [widthX, depthY, heightZ] in mm. */
   size: [number, number, number];
+  /** 2D coordinates for `extrude_polygon` (`[x, y]` closed outline) or `revolve_profile` (`[radius, z]` profile). */
+  profile2d?: Array<[number, number]>;
+  /** Optional 2D inner hole polygons for `extrude_polygon`. */
+  holes2d?: Array<Array<[number, number]>>;
   bevel?: number;
   colorHex: string;
   material?: MaterialKind;

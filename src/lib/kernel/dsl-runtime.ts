@@ -467,6 +467,7 @@ interface ManifoldObj {
   scale?(v: [number, number, number] | number): ManifoldObj;
   add(other: ManifoldObj): ManifoldObj;
   subtract(other: ManifoldObj): ManifoldObj;
+  intersect(other: ManifoldObj): ManifoldObj;
   isEmpty?(): boolean;
   numTri?(): number;
   getMesh(): { vertProperties: Float32Array; triVerts: Uint32Array; numProp: number };
@@ -1660,6 +1661,164 @@ export function buildDeskFigurineAssembly(
   return { parts, instances, diagnostics };
 }
 
+/** Clean 2D polygon CCW ear-clipping extruder centered on Z = [-height/2, +height/2]. */
+function makeExtrudedPolygonCentered(
+  rawProfile: Array<[number, number]>,
+  rawHoles: Array<Array<[number, number]>> | undefined,
+  height: number,
+): RawMesh {
+  const cleanLoop = (pts: Array<[number, number]>): Array<[number, number]> => {
+    const out: Array<[number, number]> = [];
+    for (const p of pts) {
+      if (out.length === 0 || Math.hypot(p[0] - out[out.length - 1][0], p[1] - out[out.length - 1][1]) > 1e-5) {
+        out.push(p);
+      }
+    }
+    while (out.length > 1 && Math.hypot(out[0][0] - out[out.length - 1][0], out[0][1] - out[out.length - 1][1]) <= 1e-5) {
+      out.pop();
+    }
+    return out;
+  };
+  const signedArea = (pts: Array<[number, number]>) => {
+    let a = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const [x0, y0] = pts[i];
+      const [x1, y1] = pts[(i + 1) % pts.length];
+      a += x0 * y1 - x1 * y0;
+    }
+    return a * 0.5;
+  };
+
+  let perim = cleanLoop(rawProfile);
+  if (perim.length < 3) return transformRaw(makeChamferedBox(20, 20, height, 0, 0, 0, 1), 0, 0, -height * 0.5);
+  if (signedArea(perim) < 0) perim = perim.slice().reverse();
+
+  const holes: Array<Array<[number, number]>> = [];
+  for (const h of rawHoles ?? []) {
+    let cleaned = cleanLoop(h);
+    if (cleaned.length < 3) continue;
+    if (signedArea(cleaned) > 0) cleaned = cleaned.slice().reverse();
+    holes.push(cleaned);
+  }
+
+  // Bridge any holes into the perimeter (rightmost-first Eberly visibility bridge)
+  let ring = perim.slice();
+  const sortedHoles = holes
+    .map((hole) => {
+      let hStart = 0;
+      for (let i = 1; i < hole.length; i++) if (hole[i][0] > hole[hStart][0]) hStart = i;
+      return { hole, hStart, maxX: hole[hStart][0] };
+    })
+    .sort((a, b) => b.maxX - a.maxX);
+
+  for (const { hole, hStart } of sortedHoles) {
+    const M = hole[hStart];
+    let bestT = Infinity;
+    let bestEdge = -1;
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i];
+      const b = ring[(i + 1) % ring.length];
+      if ((a[1] > M[1]) === (b[1] > M[1])) continue;
+      const t = a[0] + ((M[1] - a[1]) * (b[0] - a[0])) / (b[1] - a[1]) - M[0];
+      if (t >= -1e-6 && t < bestT) {
+        bestT = t;
+        bestEdge = i;
+      }
+    }
+    let best = 0;
+    if (bestEdge >= 0) {
+      const aIdx = bestEdge;
+      const bIdx = (bestEdge + 1) % ring.length;
+      best = ring[aIdx][0] >= ring[bIdx][0] ? aIdx : bIdx;
+    }
+    const rotated = hole.slice(hStart).concat(hole.slice(0, hStart));
+    ring = ring.slice(0, best + 1).concat(rotated, [rotated[0]], ring.slice(best));
+  }
+
+  // Ear-clipping triangulation of CCW ring
+  const area2 = (a: number, b: number, c: number) =>
+    (ring[b][0] - ring[a][0]) * (ring[c][1] - ring[a][1]) -
+    (ring[b][1] - ring[a][1]) * (ring[c][0] - ring[a][0]);
+  const samePt = (a: number, b: number) =>
+    Math.abs(ring[a][0] - ring[b][0]) < 1e-6 && Math.abs(ring[a][1] - ring[b][1]) < 1e-6;
+  const idx = Array.from({ length: ring.length }, (_, i) => i);
+  const capTris: number[] = [];
+  let guard = 0;
+  while (idx.length > 3 && guard++ < ring.length * ring.length) {
+    let clipped = false;
+    for (let i = 0; i < idx.length; i++) {
+      const a = idx[(i + idx.length - 1) % idx.length];
+      const b = idx[i];
+      const c = idx[(i + 1) % idx.length];
+      if (area2(a, b, c) <= 1e-8) continue;
+      let contains = false;
+      for (const o of idx) {
+        if (o === a || o === b || o === c || samePt(o, a) || samePt(o, b) || samePt(o, c)) continue;
+        if (area2(a, b, o) > 1e-8 && area2(b, c, o) > 1e-8 && area2(c, a, o) > 1e-8) {
+          contains = true;
+          break;
+        }
+      }
+      if (contains) continue;
+      capTris.push(a, b, c);
+      idx.splice(i, 1);
+      clipped = true;
+      break;
+    }
+    if (!clipped) break;
+  }
+  if (idx.length === 3) capTris.push(idx[0], idx[1], idx[2]);
+
+  // Deduplicate vertices & emit bridge-free watertight side walls
+  const uniqPts: Array<[number, number]> = [];
+  const keyMap = new Map<string, number>();
+  const getV = (p: [number, number]) => {
+    const k = `${Math.round(p[0] * 1e4)},${Math.round(p[1] * 1e4)}`;
+    let v = keyMap.get(k);
+    if (v === undefined) {
+      v = uniqPts.length;
+      keyMap.set(k, v);
+      uniqPts.push(p);
+    }
+    return v;
+  };
+  const ringMap = ring.map(getV);
+  const perimIdx = perim.map(getV);
+  const holeIdxs = holes.map((h) => h.map(getV));
+  const n = uniqPts.length;
+  const halfH = height * 0.5;
+  const positions: number[] = new Array(n * 6);
+  for (let i = 0; i < n; i++) {
+    positions[i * 3] = uniqPts[i][0];
+    positions[i * 3 + 1] = uniqPts[i][1];
+    positions[i * 3 + 2] = -halfH;
+    positions[(n + i) * 3] = uniqPts[i][0];
+    positions[(n + i) * 3 + 1] = uniqPts[i][1];
+    positions[(n + i) * 3 + 2] = halfH;
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < capTris.length; i += 3) {
+    const a = ringMap[capTris[i]];
+    const b = ringMap[capTris[i + 1]];
+    const c = ringMap[capTris[i + 2]];
+    if (a === b || b === c || c === a) continue;
+    indices.push(a, c, b);
+    indices.push(n + a, n + b, n + c);
+  }
+  const emitWalls = (loop: number[]) => {
+    for (let i = 0; i < loop.length; i++) {
+      const a = loop[i];
+      const b = loop[(i + 1) % loop.length];
+      if (a === b) continue;
+      indices.push(a, b, n + b);
+      indices.push(a, n + b, n + a);
+    }
+  };
+  emitWalls(perimIdx);
+  for (const hLoop of holeIdxs) emitWalls(hLoop);
+  return { positions, indices };
+}
+
 /**
  * Builds a single CustomPrimitiveSpec centered at its local geometric origin `(0, 0, 0)`.
  * Every primitive in a CustomAssemblySpec uses CENTER coordinates so `position: [cx, cy, cz]`
@@ -1672,7 +1831,25 @@ function buildCenteredPrimitiveRaw(
   sz: number,
   segs: number,
   isSubtractor: boolean,
+  scaleFactor = 1,
 ): RawMesh {
+  if (prim.kind === "extrude_polygon" && prim.profile2d && prim.profile2d.length >= 3) {
+    const scaledProfile = prim.profile2d.map(([x, y]) => [x * scaleFactor, y * scaleFactor] as [number, number]);
+    const scaledHoles = prim.holes2d?.map((h) => h.map(([x, y]) => [x * scaleFactor, y * scaleFactor] as [number, number]));
+    return makeExtrudedPolygonCentered(scaledProfile, scaledHoles, sz);
+  }
+  if (prim.kind === "revolve_profile" && prim.profile2d && prim.profile2d.length >= 2) {
+    const profile = prim.profile2d.map(
+      ([r, z]) => [Math.max(0.15, r * scaleFactor), z * scaleFactor] as [number, number],
+    );
+    const minZ = Math.min(...profile.map((p) => p[1]));
+    const maxZ = Math.max(...profile.map((p) => p[1]));
+    const midZ = (minZ + maxZ) * 0.5;
+    return makeLathe(
+      profile.map(([r, z]) => [r, z - midZ] as [number, number]),
+      segs,
+    );
+  }
   if (prim.kind === "cylinder") {
     const bevel = isSubtractor ? 0 : Math.min(prim.bevel ?? 0.6, sz * 0.2, sx * 0.15, sy * 0.15);
     const rX = sx * 0.5;
@@ -1826,7 +2003,7 @@ function buildWorldManifoldForPrim(
     } else if (prim.kind === "box" && (isSubtractor || !prim.bevel)) {
       local = Manifold.cube([sx, sy, sz], true);
     } else {
-      const raw = buildCenteredPrimitiveRaw(prim, sx, sy, sz, segs, isSubtractor);
+      const raw = buildCenteredPrimitiveRaw(prim, sx, sy, sz, segs, isSubtractor, scaleFactor);
       local = rawToManifold(raw, mApi);
       if (!local) {
         local =
@@ -1865,21 +2042,41 @@ function estimatePrimWorldBBox(
   prim: CustomPrimitiveSpec,
   scaleFactor: number,
 ): [number, number, number, number, number, number] {
-  const sx = Math.max(0.5, (prim.size[0] || 20) * scaleFactor);
-  const sy = Math.max(0.5, (prim.size[1] || 20) * scaleFactor);
-  const sz = Math.max(0.5, (prim.size[2] || 20) * scaleFactor);
-  const hx = sx * 0.5;
-  const hy = prim.kind === "cone" ? Math.max(sx, sy) * 0.5 : sy * 0.5;
-  const hz = sz * 0.5;
+  let minLx = -Math.max(0.5, (prim.size[0] || 20) * scaleFactor) * 0.5;
+  let maxLx = -minLx;
+  let minLy = -Math.max(0.5, (prim.size[1] || 20) * scaleFactor) * 0.5;
+  let maxLy = -minLy;
+  let minLz = -Math.max(0.5, (prim.size[2] || 20) * scaleFactor) * 0.5;
+  let maxLz = -minLz;
+
+  if (prim.kind === "cone") {
+    const r = Math.max(maxLx, maxLy);
+    minLx = minLy = -r;
+    maxLx = maxLy = r;
+  } else if (prim.kind === "extrude_polygon" && prim.profile2d && prim.profile2d.length >= 3) {
+    minLx = Math.min(...prim.profile2d.map((p) => p[0] * scaleFactor));
+    maxLx = Math.max(...prim.profile2d.map((p) => p[0] * scaleFactor));
+    minLy = Math.min(...prim.profile2d.map((p) => p[1] * scaleFactor));
+    maxLy = Math.max(...prim.profile2d.map((p) => p[1] * scaleFactor));
+  } else if (prim.kind === "revolve_profile" && prim.profile2d && prim.profile2d.length >= 2) {
+    const maxR = Math.max(...prim.profile2d.map((p) => Math.abs(p[0]) * scaleFactor));
+    const zs = prim.profile2d.map((p) => p[1] * scaleFactor);
+    const halfH = Math.max(0.5, (Math.max(...zs) - Math.min(...zs)) * 0.5);
+    minLx = minLy = -maxR;
+    maxLx = maxLy = maxR;
+    minLz = -halfH;
+    maxLz = halfH;
+  }
+
   const [px, py, pz] = prim.position;
   const [rx, ry, rz] = prim.rotationDeg ?? [0, 0, 0];
   const m = makeMatrix16(px * scaleFactor, py * scaleFactor, pz * scaleFactor, rx, ry, rz);
 
   let minX = Infinity, minY = Infinity, minZ = Infinity;
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-  for (const x of [-hx, hx]) {
-    for (const y of [-hy, hy]) {
-      for (const z of [-hz, hz]) {
+  for (const x of [minLx, maxLx]) {
+    for (const y of [minLy, maxLy]) {
+      for (const z of [minLz, maxLz]) {
         const wx = m[0] * x + m[4] * y + m[8] * z + m[12];
         const wy = m[1] * x + m[5] * y + m[9] * z + m[13];
         const wz = m[2] * x + m[6] * y + m[10] * z + m[14];
@@ -1928,31 +2125,36 @@ export function buildCustomAssembly(
   const diagnostics: KernelDiagnostic[] = [];
 
   const addPrims: CustomPrimitiveSpec[] = [];
-  const subPrims: Array<{ prim: CustomPrimitiveSpec; bbox: [number, number, number, number, number, number] }> = [];
+  const boolPrims: Array<{ prim: CustomPrimitiveSpec; bbox: [number, number, number, number, number, number] }> = [];
 
   for (const prim of spec.primitives) {
-    if (prim.operation === "subtract") {
-      subPrims.push({ prim, bbox: estimatePrimWorldBBox(prim, scaleFactor) });
+    if (prim.operation === "subtract" || prim.operation === "intersect") {
+      boolPrims.push({ prim, bbox: estimatePrimWorldBBox(prim, scaleFactor) });
     } else {
       addPrims.push(prim);
     }
   }
 
-  if (subPrims.length > 0 && !manifoldApi) {
+  if (boolPrims.length > 0 && !manifoldApi) {
     diagnostics.push({
       severity: "warning",
       code: "MANIFOLD_UNAVAILABLE",
-      message: `Manifold WASM is not loaded yet; ${subPrims.length} boolean cutout(s) were skipped.`,
+      message: `Manifold WASM is not loaded yet; ${boolPrims.length} boolean operation(s) were skipped.`,
     });
   }
 
-  // Pre-build reusable world-space Manifold cutters once per subtract primitive.
-  const subManifolds = new Map<string, ManifoldObj>();
-  if (manifoldApi && subPrims.length > 0) {
-    for (let sIdx = 0; sIdx < subPrims.length; sIdx++) {
-      const s = subPrims[sIdx].prim;
+  // Pre-build reusable world-space Manifold tools once per subtract/intersect primitive.
+  const boolManifolds = new Map<string, { op: "subtract" | "intersect"; manifold: ManifoldObj }>();
+  if (manifoldApi && boolPrims.length > 0) {
+    for (let sIdx = 0; sIdx < boolPrims.length; sIdx++) {
+      const s = boolPrims[sIdx].prim;
       const m = buildWorldManifoldForPrim(s, scaleFactor, segs, manifoldApi, true);
-      if (m) subManifolds.set(`${s.id}:${sIdx}`, m);
+      if (m) {
+        boolManifolds.set(`${s.id}:${sIdx}`, {
+          op: s.operation === "intersect" ? "intersect" : "subtract",
+          manifold: m,
+        });
+      }
     }
   }
 
@@ -1969,9 +2171,9 @@ export function buildCustomAssembly(
       const wz = pz * scaleFactor;
 
       const addBBox = estimatePrimWorldBBox(prim, scaleFactor);
-      const matchingSubKeys: string[] = [];
-      for (let sIdx = 0; sIdx < subPrims.length; sIdx++) {
-        const sub = subPrims[sIdx];
+      const matchingBoolKeys: string[] = [];
+      for (let sIdx = 0; sIdx < boolPrims.length; sIdx++) {
+        const sub = boolPrims[sIdx];
         const explicitTargets = sub.prim.targetIds;
         const targeted =
           explicitTargets && explicitTargets.length > 0
@@ -1979,7 +2181,7 @@ export function buildCustomAssembly(
             : bboxesOverlap(addBBox, sub.bbox);
         if (targeted) {
           const key = `${sub.prim.id}:${sIdx}`;
-          if (subManifolds.has(key)) matchingSubKeys.push(key);
+          if (boolManifolds.has(key)) matchingBoolKeys.push(key);
         }
       }
 
@@ -1987,15 +2189,18 @@ export function buildCustomAssembly(
       let bakedRotationIntoMesh = false;
       let engineUsed: PackedPartMesh["engineUsed"] = "hybrid-procedural";
 
-      if (matchingSubKeys.length > 0 && manifoldApi) {
+      if (matchingBoolKeys.length > 0 && manifoldApi) {
         const initialSolid = buildWorldManifoldForPrim(prim, scaleFactor, segs, manifoldApi, false);
         if (initialSolid) {
           let currentSolid: ManifoldObj = initialSolid;
           try {
-            for (const key of matchingSubKeys) {
-              const cutter = subManifolds.get(key);
-              if (!cutter) continue;
-              const next: ManifoldObj = currentSolid.subtract(cutter);
+            for (const key of matchingBoolKeys) {
+              const tool = boolManifolds.get(key);
+              if (!tool) continue;
+              const next: ManifoldObj =
+                tool.op === "intersect"
+                  ? currentSolid.intersect(tool.manifold)
+                  : currentSolid.subtract(tool.manifold);
               currentSolid.delete();
               currentSolid = next;
               if (currentSolid.isEmpty?.()) break;
@@ -2010,7 +2215,7 @@ export function buildCustomAssembly(
               diagnostics.push({
                 severity: "info",
                 code: "EMPTY_CSG_RESULT",
-                message: `Part "${prim.name}" was completely removed by boolean cutouts.`,
+                message: `Part "${prim.name}" was completely removed by boolean operations.`,
               });
               currentSolid.delete();
               continue;
@@ -2029,7 +2234,7 @@ export function buildCustomAssembly(
       }
 
       if (!raw) {
-        raw = buildCenteredPrimitiveRaw(prim, sx, sy, sz, segs, false);
+        raw = buildCenteredPrimitiveRaw(prim, sx, sy, sz, segs, false, scaleFactor);
       }
 
       const matKind: MaterialKind = prim.material ?? "pla";
@@ -2062,9 +2267,9 @@ export function buildCustomAssembly(
       });
     }
   } finally {
-    for (const m of subManifolds.values()) {
+    for (const item of boolManifolds.values()) {
       try {
-        m.delete();
+        item.manifold.delete();
       } catch {
         // ignore
       }

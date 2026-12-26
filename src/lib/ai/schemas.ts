@@ -69,15 +69,28 @@ export type VisionCritique = z.infer<typeof VisionCritiqueSchema>;
 export const CustomPrimitiveSchema = z.object({
   id: z.string(),
   name: z.string(),
-  kind: z.enum(["box", "cylinder", "sphere", "rounded_box", "capsule", "torus", "cone", "sdf_gyroid"]),
+  kind: z.enum([
+    "box",
+    "cylinder",
+    "sphere",
+    "rounded_box",
+    "capsule",
+    "torus",
+    "cone",
+    "sdf_gyroid",
+    "extrude_polygon",
+    "revolve_profile",
+  ]),
   operation: z
-    .enum(["add", "subtract"])
+    .enum(["add", "subtract", "intersect"])
     .optional()
-    .describe("Use 'add' (default) for solid material and 'subtract' for real Manifold-3D CSG boolean cavities, pockets, and through-holes."),
+    .describe(
+      "Use 'add' (default) for solid material, 'subtract' for CSG cavities/holes, and 'intersect' for CSG intersection via Manifold-3D & OpenCASCADE.",
+    ),
   targetIds: z
     .array(z.string())
     .optional()
-    .describe("Optional list of 'add' primitive ids to cut with this 'subtract' primitive. Omit to cut all overlapping 'add' primitives."),
+    .describe("Optional list of 'add' primitive ids to cut/intersect with this primitive. Omit to apply to all overlapping 'add' primitives."),
   position: z
     .tuple([z.number(), z.number(), z.number()])
     .describe("3D geometric CENTER [cx, cy, cz] of the primitive in millimetres (Z-up). A part of height sz resting flat on Z=0 has cz = sz / 2."),
@@ -87,7 +100,18 @@ export const CustomPrimitiveSchema = z.object({
     .describe("Euler XYZ rotation in degrees around the primitive's center."),
   size: z
     .tuple([z.number(), z.number(), z.number()])
-    .describe("Full exterior dimensions [widthX, depthY, heightZ] in mm. For cylinder: [diameterX, diameterY, heightZ]. For cone/frustum: [bottomDiameter, topDiameter, heightZ]."),
+    .describe("Full exterior dimensions [widthX, depthY, heightZ] in mm. For cylinder: [diameterX, diameterY, heightZ]. For cone/frustum: [bottomDiameter, topDiameter, heightZ]. For extrude_polygon: size[2] is extrusion thickness in mm."),
+  profile2d: z
+    .array(z.tuple([z.number(), z.number()]))
+    .min(3)
+    .max(128)
+    .optional()
+    .describe("Required for 'extrude_polygon' (closed 2D [x, y] mm vertices) and 'revolve_profile' (2D [radius, z] mm profile revolved 360 deg around Z)."),
+  holes2d: z
+    .array(z.array(z.tuple([z.number(), z.number()])).min(3).max(64))
+    .max(16)
+    .optional()
+    .describe("Optional 2D inner hole polygons for 'extrude_polygon'."),
   bevel: z.number().optional(),
   colorHex: z.string(),
   material: z
