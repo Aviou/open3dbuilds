@@ -27,7 +27,7 @@ checked against 28 real printers, and exported as 3MF, STL, STEP AP242, 1:1 temp
 
 <a href="https://open3dbuilds.com"><img src="public/og-image.png" width="880" alt="open3dbuilds — open-source AI parametric 3D CAD workbench"></a>
 
-<sub>[▶ Watch the 20-second silent feature reel (MP4)](docs/media/showcase.mp4?raw=true) &nbsp;·&nbsp; Independent open-source project, not affiliated with Anthropic.</sub>
+<sub>[▶ Watch the 25-second 60fps interactive demo (MP4)](docs/media/showcase.mp4?raw=true) &nbsp;·&nbsp; Independent open-source project, not affiliated with Anthropic.</sub>
 
 </div>
 

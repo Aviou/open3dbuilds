@@ -27,7 +27,7 @@
 
 <a href="https://open3dbuilds.com"><img src="public/og-image.png" width="880" alt="open3dbuilds — 开源 AI 参数化 3D CAD 浏览器工作台"></a>
 
-<sub>[▶ 观看 20 秒无旁白快切功能宣传片（MP4）](docs/media/showcase.mp4?raw=true) &nbsp;·&nbsp; 独立开源项目，与 Anthropic 无关。</sub>
+<sub>[▶ 观看 25 秒 60fps 交互实操宣传片（MP4）](docs/media/showcase.mp4?raw=true) &nbsp;·&nbsp; 独立开源项目，与 Anthropic 无关。</sub>
 
 </div>
 
