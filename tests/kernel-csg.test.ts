@@ -403,6 +403,85 @@ describe("Manifold-3D custom CSG kernel", () => {
       mPenetrating.delete();
     }
   });
+
+  it("extrudes multi-hole windmill grates cleanly via Manifold.extrude and flags invalid extrude_polygon instead of returning a solid block", () => {
+    const grateSpec: CustomAssemblySpec = {
+      id: "windmill-grate",
+      title: "Windmill 4-Vane Grate",
+      description: "4-hole perforated blade frame",
+      primitives: [
+        {
+          id: "blade_frame",
+          name: "Windmill Vane Frame",
+          kind: "extrude_polygon",
+          operation: "add",
+          position: [0, 0, 2.25],
+          size: [80, 80, 4.5],
+          profile2d: [
+            [-40, -40],
+            [40, -40],
+            [40, 40],
+            [-40, 40],
+          ],
+          holes2d: [
+            [[-30, -30], [-5, -30], [-5, -5], [-30, -5]],
+            [[5, -30], [30, -30], [30, -5], [5, -5]],
+            [[-30, 5], [-5, 5], [-5, 30], [-30, 30]],
+            [[5, 5], [30, 5], [30, 30], [5, 30]],
+          ],
+          colorHex: "#8fae8b",
+          material: "pla",
+        },
+        {
+          id: "spool_ref",
+          name: "Solder Spool (Reference)",
+          kind: "cylinder",
+          operation: "add",
+          position: [80, 0, 15],
+          size: [40, 40, 30],
+          colorHex: "#aaaaaa",
+          material: "aluminum",
+          process: "reference",
+        },
+      ],
+    };
+
+    const res = buildCustomAssembly(grateSpec, { scale: 1 }, {}, "standard", mApi);
+    const frame = res.parts.find((p) => p.partId === "blade_frame");
+    const spool = res.parts.find((p) => p.partId === "spool_ref");
+    assert.ok(frame);
+    assert.equal(frame.isWatertight, true);
+    const expectedVol = (80 * 80 - 4 * 25 * 25) * 4.5; // 17550 mm³ (solid block would be 28800 mm³)
+    assert.ok(
+      Math.abs(frame.volumeMm3 - expectedVol) < 30,
+      `Expected perforated grate volume ${expectedVol}, got ${frame.volumeMm3.toFixed(1)}`,
+    );
+    assert.ok(spool);
+    assert.equal(spool.process, "reference");
+
+    // Missing profile2d must emit an explicit diagnostic rather than silently turning into a solid block
+    const brokenSpec: CustomAssemblySpec = {
+      id: "broken-poly",
+      title: "Broken Polygon",
+      description: "Missing profile2d",
+      primitives: [
+        {
+          id: "bad_vane",
+          name: "Bad Vane",
+          kind: "extrude_polygon",
+          operation: "add",
+          position: [0, 0, 2.25],
+          size: [80, 80, 4.5],
+          colorHex: "#8fae8b",
+        },
+      ],
+    };
+    const brokenRes = buildCustomAssembly(brokenSpec, { scale: 1 }, {}, "standard", mApi);
+    assert.ok(
+      brokenRes.diagnostics.some((d) => d.code === "EXTRUDE_POLYGON_INVALID"),
+      "Expected EXTRUDE_POLYGON_INVALID diagnostic when profile2d is missing",
+    );
+  });
 });
 
 describe("Showcase assemblies parity", () => {

@@ -13,7 +13,11 @@ import {
   usesMaxCompletionTokens,
   validateProviderBaseUrl,
 } from "@/lib/ai/provider-probe";
-import { classifyPromptIntent } from "@/lib/vision/refinement-loop";
+import {
+  classifyPromptIntent,
+  formatConciseDefectSummary,
+  scoreRefinementRound,
+} from "@/lib/vision/refinement-loop";
 import {
   extractCompletePrimitivesFromText,
   filterCompletePrimitives,
@@ -26,7 +30,7 @@ import {
   mergeDimensionConstraints,
   selectCritiqueViews,
 } from "@/lib/vision/view-constraints";
-import { buildCustomBuildPlan } from "@/lib/kernel/custom-metadata";
+import { buildCustomBuildPlan, formatPrintedFilamentName } from "@/lib/kernel/custom-metadata";
 import type { PackedPartMesh } from "@/workers/protocol";
 
 function finalizeRaw(raw: { name: string; positions: Float32Array; indices: Uint32Array }): PackedPartMesh {
@@ -298,5 +302,90 @@ describe("AI Image Payloads, Error Sanitization & Custom Metadata", () => {
     );
     assert.ok(ctx.includes("Orthographic Reconciliation Rule"));
     assert.ok(ctx.includes("Width X = 90 mm"));
+  });
+
+  it("maps printed material appearances to honest FDM filaments, excludes reference placeholders, and scores refinement rollback cleanly", () => {
+    assert.equal(formatPrintedFilamentName("aluminum"), "Silver Silk PLA Filament");
+    assert.equal(formatPrintedFilamentName("acrylic"), "Translucent PETG Filament");
+    assert.equal(formatPrintedFilamentName("pla"), "PLA Filament");
+
+    const printed = finalizeRaw({
+      name: "Drill Bit",
+      positions: new Float32Array([0, 0, 0, 10, 0, 0, 0, 10, 0, 0, 0, 10]),
+      indices: new Uint32Array([0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3]),
+    });
+    const refPart = {
+      ...finalizeRaw({
+        name: "Solder Spool (Reference)",
+        positions: new Float32Array([0, 0, 0, 30, 0, 0, 0, 30, 0, 0, 0, 30]),
+        indices: new Uint32Array([0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3]),
+      }),
+      process: "reference" as const,
+    };
+    const plan = buildCustomBuildPlan(
+      "Solder Stand",
+      [printed, refPart],
+      [
+        {
+          bodyId: "drill",
+          partId: printed.partId,
+          name: "Drill Bit",
+          matrix16: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+          colorHex: "#b0b8c0",
+          material: "aluminum",
+          materialLabel: "Silver Silk PLA",
+          explodeDir: [0, 0, 20],
+        },
+        {
+          bodyId: "spool",
+          partId: refPart.partId,
+          name: "Solder Spool (Reference)",
+          matrix16: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+          colorHex: "#888888",
+          material: "aluminum",
+          materialLabel: "Reference context",
+          explodeDir: [0, 0, 20],
+        },
+      ],
+    );
+    assert.equal(plan.bom.length, 1);
+    assert.equal(plan.bom[0].name, "Silver Silk PLA Filament");
+    assert.ok(!JSON.stringify(plan).includes("ALUMINUM Filament"));
+    assert.ok(plan.buildSteps[0].title.includes("1 Piece"));
+
+    const goodScore = scoreRefinementRound({
+      verdict: "PASS",
+      scores: { proportionAndSilhouette: 4, structuralIntegrity: 5, manufacturability: 5, industrialCraft: 4 },
+      defects: [],
+    });
+    const regressedScore = scoreRefinementRound(
+      {
+        verdict: "REVISE",
+        scores: { proportionAndSilhouette: 2, structuralIntegrity: 3, manufacturability: 4, industrialCraft: 2 },
+        defects: [
+          {
+            severity: "critical",
+            category: "missing_feature",
+            viewObservedIn: "front",
+            description: "Windmill vanes collapsed into a solid block at [12.5, -40.0, 45.2] mm",
+            actionableFix: "Restore 4 perforated vanes",
+          },
+        ],
+      },
+      { kernelErrorCount: 1 },
+    );
+    assert.ok(goodScore > regressedScore);
+
+    const concise = formatConciseDefectSummary([
+      {
+        severity: "critical",
+        category: "missing_feature",
+        viewObservedIn: "front",
+        description: "Windmill vanes collapsed at [12.5, -40.0, 45.2] mm (x=12.5, y=-40)",
+        actionableFix: "Restore vanes",
+      },
+    ]);
+    assert.ok(!concise.includes("[12.5"));
+    assert.ok(concise.includes("Windmill vanes collapsed"));
   });
 });

@@ -25,6 +25,8 @@ export async function POST(req: Request) {
       assemblyId: string;
       currentParams: Record<string, number>;
       paramDefs: unknown[];
+      /** True on round 1 of a fresh object prompt so CAD Author never treats a fast sketch as an existing model. */
+      isNewBuild?: boolean;
       /** Current custom assembly primitives so follow-up edits can modify existing geometry. */
       currentCustomAssembly?: unknown;
       /** Measured feature digests when an imported mesh is loaded. */
@@ -61,6 +63,9 @@ export async function POST(req: Request) {
 
     const textPrompt = [
       `Iteration: ${body.iteration ?? 1}`,
+      body.isNewBuild
+        ? "Mode: BRAND-NEW BUILD FROM SCRATCH — generate a complete customAssembly. Do NOT refer to a prior model or claim geometry is unchanged."
+        : "",
       `User Request: ${body.userPrompt}`,
       `Current Assembly ID: ${body.assemblyId}`,
       body.currentCustomAssembly

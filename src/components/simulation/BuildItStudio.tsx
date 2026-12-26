@@ -445,6 +445,7 @@ export function BuildItScene3D() {
   const projectTitle = useWorkbenchStore((s) => s.projectTitle);
   const parts = useWorkbenchStore((s) => s.parts);
   const instances = useWorkbenchStore((s) => s.instances);
+  const overallBbox = useWorkbenchStore((s) => s.overallBbox);
   const buildStepIndex = useWorkbenchStore((s) => s.buildStepIndex);
   const buildPlaying = useWorkbenchStore((s) => s.buildPlaying);
   const storeProgress = useWorkbenchStore((s) => s.buildProgress);
@@ -653,6 +654,23 @@ export function BuildItScene3D() {
       goal = { target: [56, 12, 42], span: 280, yaw: -Math.PI * 0.36, tilt: 0.48, lean: 0 };
     } else {
       goal = { target: [52, 12, 36], span: 275, yaw: -Math.PI * 0.36, tilt: 0.5, lean: 0 };
+    }
+
+    // Ensure large custom models stay completely framed on the cutting mat / bed rather than flying out of view
+    const bboxDx = Math.max(0, overallBbox[3] - overallBbox[0]);
+    const bboxDy = Math.max(0, overallBbox[4] - overallBbox[1]);
+    const bboxDz = Math.max(0, overallBbox[5] - overallBbox[2]);
+    const modelDiag = Math.hypot(bboxDx, bboxDy, bboxDz);
+    if (assemblyId === "custom" && Number.isFinite(modelDiag) && modelDiag > 10) {
+      goal = {
+        ...goal,
+        span: Math.max(goal.span, modelDiag * 1.55),
+        target: [
+          goal.target[0],
+          goal.target[1],
+          Math.max(goal.target[2], bboxDz * 0.44),
+        ],
+      };
     }
 
     if (!springCamRef.current) {

@@ -22,6 +22,7 @@ export const SHARED_ENGINEERING_CHARTER = `You are part of the open3dbuilds para
      • \`kind: "snap_clip"\` (\`size: [widthX, armLengthY, armThicknessZ]\`, \`hookOverhangMm\`) for cantilevered snap-fit clips with lead-in ramps;
      • \`kind: "hinge_joint"\` (\`size: [knuckleOuterDia, totalWidthY, pinDia]\`, \`clearanceMm\`) for barrel hinge knuckles with exact pin bores.
    - SHELLING & EDGE FINISHING: Use \`shellThicknessMm\` + \`shellOpenFace\` (\`"top" | "bottom" | "front" | "back" | "left" | "right"\`) to hollow boxes/cylinders into uniform-wall enclosures cleanly, and \`filletMm\` / \`chamferMm\` for smooth 3D edge finishing (OpenCASCADE B-Rep STEP exports real cylindrical fillets and falls back safely to straight edges with a warning if a radius is too large).
+   - MATERIALS & PART PROCESS: For 3D-printed parts (\`process: "print"\`), use real printable filament materials (\`"pla"\`, \`"petg"\`, \`"matte"\`, \`"rubber"\`, \`"wood"\`) and express metallic/silver/orange/clear looks via \`colorHex\` instead of tagging printed plastic as \`"aluminum"\` or \`"acrylic"\`. Mark non-printed context/placeholder objects (solder spool, PCB, handset, battery) with \`process: "reference"\`, and off-the-shelf fasteners/bearings/weights with \`process: "buy"\` so they are never counted as 3D-printed filament parts.
 5. PRINTABILITY FIRST: Aim for 0.2-0.4 mm FDM clearance fits, flat print-bed faces, <= 60 deg overhangs, and zero unintended internal closed cavities.`;
 
 export const ORCHESTRATOR_PROMPT = `${SHARED_ENGINEERING_CHARTER}

@@ -179,6 +179,12 @@ export const CustomPrimitiveSchema = z.object({
   material: z
     .enum(["pla", "petg", "matte", "aluminum", "brass", "ceramic", "wood", "rubber", "acrylic"])
     .optional(),
+  process: z
+    .enum(["print", "buy", "reference"])
+    .optional()
+    .describe(
+      "Use 'print' (default) for 3D-printed parts, 'buy' for off-the-shelf hardware/fasteners/weights, and 'reference' for non-printed context placeholders (solder spool, PCB, phone mockup).",
+    ),
 });
 
 export const CustomAssemblySchema = z.object({

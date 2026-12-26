@@ -29,6 +29,7 @@ export function useWorkbenchKeyboardShortcuts() {
 
       if (e.key === "Escape") {
         st.setActiveTool("select");
+        st.setSelectedBody(null);
         st.setSectionEnabled(false);
         st.closeSettingsModal();
         st.closeApiKeyModal();

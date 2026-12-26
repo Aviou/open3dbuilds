@@ -194,11 +194,12 @@ export function EditorCornerBar() {
           data-testid="explode-btn"
           disabled={instances.length < 2}
           onClick={() => {
-            if (openMenu === "explode") {
+            if (explodeAmount > 0.01) {
+              setExplodeAmount(0);
               setOpenMenu(null);
             } else {
+              setExplodeAmount(0.65);
               setOpenMenu("explode");
-              if (explodeAmount < 0.05) setExplodeAmount(0.65);
             }
           }}
           className={`flex h-7 w-7 items-center justify-center rounded-md transition disabled:opacity-40 ${
@@ -206,7 +207,7 @@ export function EditorCornerBar() {
               ? "bg-[#e7f2fc] text-[#257de0]"
               : "text-[#000000cc] hover:bg-black/5"
           }`}
-          title="Explode assembly (Shift+E)"
+          title={explodeAmount > 0.01 ? "Collapse assembly to 0% (Shift+E)" : "Explode assembly (Shift+E)"}
         >
           <Move3d className="h-4 w-4" />
         </button>

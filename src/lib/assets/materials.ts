@@ -152,7 +152,7 @@ export function createTactileCadMaterial(opts: TactileMaterialOptions): THREE.Me
     metalness: opts.studioMode === false ? preset.metalness * 0.6 : preset.metalness,
     clearcoat: opts.studioMode === false ? 0 : preset.clearcoat,
     clearcoatRoughness: preset.clearcoatRoughness,
-    envMapIntensity: opts.studioMode === false ? 0.55 : 1.15,
+    envMapIntensity: opts.studioMode === false ? 0.5 : 0.82,
     side: THREE.DoubleSide,
     polygonOffset: true,
     polygonOffsetFactor: 1.0 + subOff * 0.25,

@@ -818,6 +818,7 @@ function CadAssemblyGroup({
         }
 
         const isGhosted = xrayEnabled || (mode === "stress_test" && !isStressTarget);
+        const showSelectionHighlight = !clippingPlane && selectedBodyId === inst.bodyId;
         const isActiveTimelinePart =
           activeTimelineStep !== null && activeTimelineStep.partId === part.partId;
         const displayColorHex = isActiveTimelinePart
@@ -833,7 +834,7 @@ function CadAssemblyGroup({
           enableFdmLayers: fdmLayersEnabled,
           layerHeightMm: part.printSettings.layerHeightMm,
           xray: isGhosted,
-          selected: selectedBodyId === inst.bodyId,
+          selected: showSelectionHighlight,
           hovered: hoveredBodyId === inst.bodyId,
           clippingPlanes,
           studioMode: renderStyle === "studio",
@@ -864,7 +865,7 @@ function CadAssemblyGroup({
               visible={showEdges && stepVisible}
               xray={isGhosted}
               stressMode={mode === "stress_test"}
-              selected={selectedBodyId === inst.bodyId}
+              selected={showSelectionHighlight}
               hovered={hoveredBodyId === inst.bodyId}
               clippingPlanes={clippingPlanes}
             />
@@ -1253,12 +1254,12 @@ export function CadCanvas({ tryItSceneNode, buildItSceneNode }: CadCanvasProps) 
         isBlueprint
           ? "bg-[#dde9f6] border-2 border-[#2563eb]"
           : isFollowingAgent
-            ? "bg-[#f9f9f9] o3d-agent-frame"
+            ? "bg-[#f2f3f5] o3d-agent-frame"
             : mode === "try_it"
               ? "bg-[#eef1f3]"
               : mode === "build_it"
-                ? "bg-[#f8f8f6]"
-                : "bg-[#f9f9f9]"
+                ? "bg-[#f4f4f1]"
+                : "bg-[#f2f3f5]"
       }`}
       onPointerDown={(e) => {
         if (!isChangeTool || !e.shiftKey) return;
@@ -1313,6 +1314,11 @@ export function CadCanvas({ tryItSceneNode, buildItSceneNode }: CadCanvasProps) 
         shadows="soft"
         dpr={[1, 2]}
         camera={{ position: [195, -225, 165], fov: 36, near: 2, far: 3500 }}
+        onPointerMissed={() => {
+          if (useWorkbenchStore.getState().selectedBodyId) {
+            useWorkbenchStore.getState().setSelectedBody(null);
+          }
+        }}
         gl={{
           antialias: true,
           alpha: true,
@@ -1340,16 +1346,16 @@ export function CadCanvas({ tryItSceneNode, buildItSceneNode }: CadCanvasProps) 
            * the studio bands existed in the IBL but had no tonal headroom to show. 0.68
            * keeps the bright product-catalogue key while recovering ~22% more contrast.
            */
-          intensity={mode === "try_it" ? 1.05 : renderStyle === "studio" ? 0.68 : 0.45}
+          intensity={mode === "try_it" ? 1.05 : renderStyle === "studio" ? 0.54 : 0.42}
         />
 
-        {/* Balanced Studio Key/Fill Lighting */}
+        {/* Balanced Studio Key/Fill Lighting (calibrated so light/pastel filaments retain true saturation) */}
         {mode !== "try_it" && (
           <>
-            <ambientLight intensity={renderStyle === "studio" ? 0.16 : 0.72} color="#ffffff" />
+            <ambientLight intensity={renderStyle === "studio" ? 0.14 : 0.62} color="#ffffff" />
             <directionalLight
               position={[160, -140, 260]}
-              intensity={renderStyle === "studio" ? 1.55 : 1.35}
+              intensity={renderStyle === "studio" ? 1.18 : 1.15}
               color="#fffcf7"
               castShadow
               shadow-mapSize={[1024, 1024]}
@@ -1361,7 +1367,7 @@ export function CadCanvas({ tryItSceneNode, buildItSceneNode }: CadCanvasProps) 
               shadow-camera-bottom={-220}
               shadow-bias={-0.0004}
             />
-            <directionalLight position={[-150, 120, 140]} intensity={0.62} color="#eef5ff" />
+            <directionalLight position={[-150, 120, 140]} intensity={0.42} color="#eef5ff" />
           </>
         )}
 

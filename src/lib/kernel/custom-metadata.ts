@@ -1,7 +1,7 @@
 // Dynamic Build it / Try it metadata for AI-authored and imported custom assemblies.
 // Never borrows showcase (e.g. phone-stand) BOM items, rubber feet, or assembly steps.
 
-import type { PackedPartMesh, PartInstance } from "@/workers/protocol";
+import type { MaterialKind, PackedPartMesh, PartInstance } from "@/workers/protocol";
 import type { BomItem, BuildStepSpec, TryItSceneSpec } from "./showcase-assemblies";
 
 export interface CustomBuildPlan {
@@ -9,6 +9,27 @@ export interface CustomBuildPlan {
   tools: string[];
   bom: BomItem[];
   buildSteps: BuildStepSpec[];
+}
+
+/**
+ * Maps a 3D-printed part's material kind to an honest, realistic FDM filament label.
+ * Never claims impossible filaments like "ALUMINUM Filament" or "ACRYLIC Filament".
+ */
+export function formatPrintedFilamentName(material: MaterialKind, rawLabel?: string): string {
+  const mapped: Record<MaterialKind, string> = {
+    pla: "PLA Filament",
+    petg: "PETG Filament",
+    matte: "Matte PLA Filament",
+    aluminum: "Silver Silk PLA Filament",
+    brass: "Gold Silk PLA Filament",
+    acrylic: "Translucent PETG Filament",
+    rubber: "TPU Flexible Filament",
+    wood: "Wood-Fill PLA Filament",
+    ceramic: "Matte White PLA Filament",
+  };
+  if (mapped[material]) return mapped[material];
+  const clean = (rawLabel ?? "PLA").trim();
+  return /filament/i.test(clean) ? clean : `${clean} Filament`;
 }
 
 export function buildCustomBuildPlan(
@@ -20,14 +41,15 @@ export function buildCustomBuildPlan(
   const printedInstances = instances.filter((i) => (partMap.get(i.partId)?.process ?? "print") === "print");
   const hardwareInstances = instances.filter((i) => partMap.get(i.partId)?.process === "buy");
 
-  // Group printed filament usage by material label + color
+  // Group printed filament usage by honest filament label + color
   const filamentGroups = new Map<
     string,
     { label: string; colorHex: string; massGrams: number; partNames: string[]; partIds: string[] }
   >();
   for (const inst of printedInstances) {
     const part = partMap.get(inst.partId);
-    const key = `${inst.materialLabel}|${inst.colorHex.toLowerCase()}`;
+    const filamentName = formatPrintedFilamentName(inst.material, inst.materialLabel);
+    const key = `${filamentName}|${inst.colorHex.toLowerCase()}`;
     const existing = filamentGroups.get(key);
     const mass = part?.massGrams ?? 0;
     if (existing) {
@@ -36,7 +58,7 @@ export function buildCustomBuildPlan(
       if (!existing.partIds.includes(inst.bodyId)) existing.partIds.push(inst.bodyId);
     } else {
       filamentGroups.set(key, {
-        label: inst.materialLabel || "PLA",
+        label: filamentName,
         colorHex: inst.colorHex || "#c4694b",
         massGrams: mass,
         partNames: [inst.name],
@@ -51,7 +73,7 @@ export function buildCustomBuildPlan(
     idx++;
     bom.push({
       id: `custom-filament-${idx}`,
-      name: `${grp.label} Filament`,
+      name: grp.label,
       category: "filament",
       quantityLabel: `~${Math.max(0.1, Number(grp.massGrams.toFixed(1)))} g`,
       note: `Parts: ${grp.partNames.slice(0, 4).join(", ")}${grp.partNames.length > 4 ? ` (+${grp.partNames.length - 4} more)` : ""}`,

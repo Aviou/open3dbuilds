@@ -326,6 +326,8 @@ export interface CustomPrimitiveSpec {
   bevel?: number;
   colorHex: string;
   material?: MaterialKind;
+  /** `"print"` (default) for 3D-printed parts, `"buy"` for off-the-shelf hardware/weights, `"reference"` for placeholder context items (e.g. solder spool, phone, PCB). */
+  process?: PartProcess;
 }
 
 export interface CustomAssemblySpec {

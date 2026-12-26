@@ -49,6 +49,50 @@ export function classifyPromptIntent(
   return "edit";
 }
 
+/**
+ * Computes a comparable quality score for a refinement round so if a later round regresses
+ * (e.g. broken polygon extrusion or worse visual defects), the loop automatically rolls back
+ * to the highest-scoring verified round instead of delivering a broken final iteration.
+ */
+export function scoreRefinementRound(
+  critique: VisionCritique,
+  opts?: { lockedDimFailed?: boolean; kernelErrorCount?: number },
+): number {
+  const severeCount = critique.defects.filter(
+    (d) => d.severity === "critical" || d.severity === "major",
+  ).length;
+  const minorCount = critique.defects.length - severeCount;
+  const scoreSum =
+    critique.scores.proportionAndSilhouette +
+    critique.scores.structuralIntegrity +
+    critique.scores.manufacturability +
+    critique.scores.industrialCraft;
+  const passBonus = critique.verdict === "PASS" && !opts?.lockedDimFailed ? 1000 : 0;
+  const dimPenalty = opts?.lockedDimFailed ? 160 : 0;
+  const kernelPenalty = (opts?.kernelErrorCount ?? 0) * 220;
+  return passBonus + scoreSum * 10 - severeCount * 120 - minorCount * 15 - dimPenalty - kernelPenalty;
+}
+
+/** Strips verbose raw coordinate dumps from Vision Critic defects into crisp user-facing prose. */
+export function formatConciseDefectSummary(defects: VisionCritique["defects"], maxItems = 2): string {
+  const prioritized = [
+    ...defects.filter((d) => d.severity === "critical"),
+    ...defects.filter((d) => d.severity === "major"),
+    ...defects.filter((d) => d.severity === "minor"),
+  ].slice(0, maxItems);
+  return prioritized
+    .map((d) => {
+      const cleaned = d.description
+        .replace(/\[\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*\]\s*(?:mm)?/gi, "")
+        .replace(/\(\s*[xyz]\s*=\s*-?\d+(?:\.\d+)?[^)]*\)/gi, "")
+        .replace(/\s{2,}/g, " ")
+        .trim();
+      return cleaned.length > 110 ? `${cleaned.slice(0, 107).trimEnd()}…` : cleaned;
+    })
+    .filter(Boolean)
+    .join("; ");
+}
+
 let activeAbortController: AbortController | null = null;
 
 /** Aborts any in-flight AI generation / vision-critique loop immediately so no extra credits are spent. */
@@ -230,8 +274,29 @@ export async function runMultimodalRefinementLoop(
     let lastCritique: VisionCritique | undefined;
     let lastDimensionFeedback: string[] = [];
 
+    type VerifiedRoundSnapshot = {
+      round: number;
+      qualityScore: number;
+      verdict: VisionCritique["verdict"];
+      severeCount: number;
+      customSpec: CustomAssemblySpec | null;
+      params: Record<string, number>;
+      buildRes: Awaited<ReturnType<typeof supervisor.build>>;
+      sheetDataUrl: string;
+      sectionDataUrl: string;
+      critique: VisionCritique;
+      summary: string;
+      changeTitle: string;
+      changeReason: string;
+      dimSummaryLine: string;
+      lockedDimFailed: boolean;
+    };
+    let bestVerifiedRound: VerifiedRoundSnapshot | null = null;
+    const hadExistingVersion = useWorkbenchStore.getState().versions.length > 0 && !looksLikeNewObject;
+
     for (let round = 1; round <= maxRounds; round++) {
       if (signal.aborted) break;
+      const isFreshBuildRound1 = looksLikeNewObject && round === 1;
       st.setChatBusy(true, `CAD Author round ${round}/${maxRounds}...`);
       st.setAgentCursor({
         active: true,
@@ -243,7 +308,6 @@ export async function runMultimodalRefinementLoop(
       const currentState = useWorkbenchStore.getState();
       const prevCustomSpecJson = currentState.customSpec ? JSON.stringify(currentState.customSpec) : null;
       const prevParams = { ...currentState.params };
-      const hadExistingVersion = currentState.versions.length > 0 && !looksLikeNewObject;
 
       const combinedDiagnostics = [
         ...lastDimensionFeedback,
@@ -253,7 +317,7 @@ export async function runMultimodalRefinementLoop(
       ].slice(0, 10);
 
       const geometryFeedback =
-        combinedDiagnostics.length > 0 || currentState.overlapHits.length > 0
+        !isFreshBuildRound1 && (combinedDiagnostics.length > 0 || currentState.overlapHits.length > 0)
           ? {
               diagnostics: combinedDiagnostics,
               overlaps: currentState.overlapHits.slice(0, 6).map((h) => ({
@@ -275,11 +339,17 @@ export async function runMultimodalRefinementLoop(
         signal,
         body: JSON.stringify({
           userPrompt: promptWithPins,
-          assemblyId: currentState.assemblyId,
+          assemblyId: isFreshBuildRound1 ? "custom" : currentState.assemblyId,
+          isNewBuild: isFreshBuildRound1,
           currentParams: currentState.params,
-          paramDefs: currentState.paramDefs,
-          currentCustomAssembly: currentState.customSpec ?? undefined,
-          importDigests: currentState.importDigests.length > 0 ? currentState.importDigests : undefined,
+          paramDefs: isFreshBuildRound1 ? [] : currentState.paramDefs,
+          // Never pass the coarse Fast Sketch as "currentCustomAssembly" on round 1 of a fresh build
+          currentCustomAssembly: isFreshBuildRound1 ? undefined : (currentState.customSpec ?? undefined),
+          importDigests: isFreshBuildRound1
+            ? undefined
+            : currentState.importDigests.length > 0
+              ? currentState.importDigests
+              : undefined,
           pinNotes: pinPayload,
           blueprint,
           referenceImages,
@@ -464,7 +534,11 @@ export async function runMultimodalRefinementLoop(
       }
 
       const nextCustomJson = authorData.customAssembly ? JSON.stringify(authorData.customAssembly) : null;
-      const customChanged = Boolean(authorData.customAssembly && nextCustomJson !== prevCustomSpecJson);
+      // On round 1 of a fresh build, ANY returned customAssembly is a genuine new build even if
+      // it matches the coarse Fast Sketch preview (so v1 card + vision critique always run!).
+      const customChanged = Boolean(
+        authorData.customAssembly && (isFreshBuildRound1 || nextCustomJson !== prevCustomSpecJson),
+      );
       const paramUpdates = authorData.paramUpdates ?? {};
       const paramsChanged = Object.entries(paramUpdates).some(
         ([k, v]) => typeof v === "number" && Number.isFinite(v) && Math.abs((prevParams[k] ?? NaN) - v) > 1e-6,
@@ -472,6 +546,30 @@ export async function runMultimodalRefinementLoop(
       const hasAnyGeometryChange = customChanged || paramsChanged;
 
       if (!hasAnyGeometryChange) {
+        // If an earlier round in this same user request already produced a verified build, commit it cleanly!
+        if (bestVerifiedRound) {
+          const stNow = useWorkbenchStore.getState();
+          if (bestVerifiedRound.customSpec) {
+            stNow.setCustomAssembly(bestVerifiedRound.customSpec, { preserveVersions: hadExistingVersion });
+          } else {
+            stNow.patchParams(bestVerifiedRound.params);
+          }
+          useWorkbenchStore
+            .getState()
+            .setBuildResult(bestVerifiedRound.buildRes, bestVerifiedRound.changeTitle, bestVerifiedRound.changeReason);
+          useWorkbenchStore.getState().addChatMessage({
+            role: "assistant",
+            content: `${bestVerifiedRound.summary} (Kept best verified build from round ${bestVerifiedRound.round}.)${bestVerifiedRound.dimSummaryLine}`,
+            artifactCard: {
+              title: useWorkbenchStore.getState().projectTitle,
+              version: `v${useWorkbenchStore.getState().activeVersion}`,
+              partCount: bestVerifiedRound.buildRes.instances.length,
+              massGrams: bestVerifiedRound.buildRes.totalMassGrams,
+            },
+          });
+          break;
+        }
+
         // Nothing actually changed — do NOT bump the version number or fabricate an artifact card.
         const noChangeNote =
           currentState.parts.length > 0
@@ -498,7 +596,7 @@ export async function runMultimodalRefinementLoop(
       if (customChanged && authorData.customAssembly) {
         useWorkbenchStore
           .getState()
-          .setCustomAssembly(authorData.customAssembly, { preserveVersions: hadExistingVersion });
+          .setCustomAssembly(authorData.customAssembly, { preserveVersions: hadExistingVersion || round > 1 });
       } else if (paramsChanged) {
         useWorkbenchStore.getState().patchParams(paramUpdates);
       }
@@ -521,7 +619,11 @@ export async function runMultimodalRefinementLoop(
           customSpec: postEditState.customSpec,
         });
       }
-      useWorkbenchStore.getState().setBuildResult(buildRes, authorData.changeTitle, authorData.changeReason);
+      // Show live updated geometry immediately WITHOUT committing intermediate version numbers
+      // (a single user prompt commits exactly ONE final version snapshot once the loop finishes).
+      useWorkbenchStore
+        .getState()
+        .setBuildResult(buildRes, undefined, undefined, { skipVersionCommit: true });
 
       // Resolve ONLY the specific pins that were submitted with this prompt, never unrelated open pins
       if (openPins.length > 0) {
@@ -547,6 +649,7 @@ export async function runMultimodalRefinementLoop(
       const lockedDimFailed = Boolean(
         dimCompliance && !dimCompliance.passed && dimensionConstraints?.source === "user_lock",
       );
+      const kernelErrorCount = buildRes.diagnostics.filter((d) => d.severity === "error").length;
 
       // Render pure-CPU 2×SSAA 1280×960 4-view contact sheet + hatched section cut
       st.setChatBusy(true, `Vision Critic inspecting 4-view render (round ${round}/${maxRounds})...`);
@@ -611,24 +714,106 @@ export async function runMultimodalRefinementLoop(
           const severeCount = cData.critique.defects.filter(
             (d) => d.severity === "critical" || d.severity === "major",
           ).length;
-          const shouldContinueForDims = lockedDimFailed && round < maxRounds;
-          const isFinalRound =
-            (!shouldContinueForDims && (cData.critique.verdict === "PASS" || severeCount === 0)) ||
-            round === maxRounds;
+          const roundQuality = scoreRefinementRound(cData.critique, {
+            lockedDimFailed,
+            kernelErrorCount,
+          });
+          const currentSnapshot: VerifiedRoundSnapshot = {
+            round,
+            qualityScore: roundQuality,
+            verdict: cData.critique.verdict,
+            severeCount,
+            customSpec: postEditState.customSpec ? structuredClone(postEditState.customSpec) : null,
+            params: { ...postEditState.params },
+            buildRes,
+            sheetDataUrl: sheet.dataUrl,
+            sectionDataUrl: sectionCut.dataUrl,
+            critique: cData.critique,
+            summary: authorData.summary,
+            changeTitle: authorData.changeTitle,
+            changeReason: authorData.changeReason,
+            dimSummaryLine,
+            lockedDimFailed,
+          };
 
+          const improvedOrFirst =
+            !bestVerifiedRound || currentSnapshot.qualityScore >= bestVerifiedRound.qualityScore;
+          if (improvedOrFirst) {
+            bestVerifiedRound = currentSnapshot;
+          }
+
+          const shouldContinueForDims = lockedDimFailed && round < maxRounds;
+          const isPass = cData.critique.verdict === "PASS" && severeCount === 0 && !lockedDimFailed && kernelErrorCount === 0;
+          const isFinalRound = (!shouldContinueForDims && isPass) || round === maxRounds;
+
+          if (isFinalRound) {
+            // Regression guard: if the final round degraded compared to an earlier verified round, roll back!
+            const winner = bestVerifiedRound ?? currentSnapshot;
+            const rolledBack = winner.round !== round;
+            if (rolledBack) {
+              const stRollback = useWorkbenchStore.getState();
+              if (typeof window !== "undefined") {
+                (window as unknown as { __o3dPrebuiltSig?: string }).__o3dPrebuiltSig = JSON.stringify({
+                  assemblyId: stRollback.assemblyId,
+                  params: winner.params,
+                  suppressedFeatures: stRollback.suppressedFeatures,
+                  customSpec: winner.customSpec,
+                });
+              }
+              if (winner.customSpec) {
+                stRollback.setCustomAssembly(winner.customSpec, { preserveVersions: hadExistingVersion });
+              } else {
+                stRollback.patchParams(winner.params);
+              }
+            }
+
+            // Commit EXACTLY ONE clean version snapshot for the entire user request
+            useWorkbenchStore
+              .getState()
+              .setBuildResult(winner.buildRes, winner.changeTitle, winner.changeReason);
+
+            const winnerPassed =
+              winner.verdict === "PASS" && winner.severeCount === 0 && !winner.lockedDimFailed;
+            const conciseIssues = formatConciseDefectSummary(winner.critique.defects, 2);
+            const statusSuffix = rolledBack
+              ? ` (Round ${round} regressed — rolled back to best visual check from round ${winner.round}/${maxRounds}${winnerPassed ? ", PASS" : ", needs review"}.)`
+              : winnerPassed
+                ? ` (Verified via 4-view + section check, round ${round}/${maxRounds}.)`
+                : ` (Visual check flagged remaining item${winner.severeCount === 1 ? "" : "s"} after ${round}/${maxRounds} rounds${conciseIssues ? `: ${conciseIssues}` : ""} — inspect before printing.)`;
+
+            useWorkbenchStore.getState().addChatMessage({
+              role: "assistant",
+              content:
+                `${winner.summary}${statusSuffix}` +
+                winner.dimSummaryLine +
+                (refWarning ? `\n\n⚠︎ ${refWarning}` : ""),
+              visionCritique: {
+                iteration: winner.round,
+                verdict: winnerPassed ? "PASS" : winner.verdict === "PASS" ? "REVISE" : winner.verdict,
+                contactSheetDataUrl: winner.sheetDataUrl,
+                sectionCutDataUrl: winner.sectionDataUrl,
+                scores: winner.critique.scores,
+                defectCount: winner.critique.defects.length + (winner.lockedDimFailed ? 1 : 0),
+              },
+              artifactCard: {
+                title: useWorkbenchStore.getState().projectTitle,
+                version: `v${useWorkbenchStore.getState().activeVersion}`,
+                partCount: winner.buildRes.instances.length,
+                massGrams: winner.buildRes.totalMassGrams,
+              },
+            });
+            break;
+          }
+
+          // Intermediate critique round (concise plain-English status, no version bump)
+          const conciseIssues = formatConciseDefectSummary(cData.critique.defects, 2);
           useWorkbenchStore.getState().addChatMessage({
             role: "assistant",
             content:
-              (isFinalRound
-                ? `${authorData.summary} (Verified via 2×SSAA 4-view + section cut, round ${round}/${maxRounds}.)`
-                : shouldContinueForDims && severeCount === 0
-                  ? `Round ${round} dimension lock check spotted scale drift — refining exact 3-view dimensions now...`
-                  : `Round ${round} visual audit spotted ${severeCount} major issue(s): ${cData.critique.defects
-                      .slice(0, 2)
-                      .map((d) => d.description)
-                      .join("; ")}. Refining geometry now...`) +
-              dimSummaryLine +
-              (refWarning ? `\n\n⚠︎ ${refWarning}` : ""),
+              (shouldContinueForDims && severeCount === 0
+                ? `Round ${round} size check spotted scale drift — refining dimensions...`
+                : `Round ${round} visual check found ${severeCount || cData.critique.defects.length} issue(s)${conciseIssues ? `: ${conciseIssues}` : ""}. Refining...`) +
+              dimSummaryLine,
             visionCritique: {
               iteration: round,
               verdict: shouldContinueForDims ? "REVISE" : cData.critique.verdict,
@@ -637,19 +822,7 @@ export async function runMultimodalRefinementLoop(
               scores: cData.critique.scores,
               defectCount: cData.critique.defects.length + (lockedDimFailed ? dimCompliance!.feedbackLines.length : 0),
             },
-            artifactCard: isFinalRound
-              ? {
-                  title: useWorkbenchStore.getState().projectTitle,
-                  version: `v${useWorkbenchStore.getState().activeVersion}`,
-                  partCount: buildRes.instances.length,
-                  massGrams: buildRes.totalMassGrams,
-                }
-              : undefined,
           });
-
-          if (isFinalRound) {
-            break;
-          }
           continue;
         }
 
@@ -664,9 +837,13 @@ export async function runMultimodalRefinementLoop(
           continue;
         }
 
+        useWorkbenchStore.getState().setBuildResult(buildRes, authorData.changeTitle, authorData.changeReason);
         useWorkbenchStore.getState().addChatMessage({
           role: "assistant",
-          content: authorData.summary + dimSummaryLine + (refWarning ? `\n\n⚠︎ ${refWarning}` : ""),
+          content:
+            `${authorData.summary}\n\nℹ Visual self-check skipped (text-only model) — inspect the 3D viewport before printing.` +
+            dimSummaryLine +
+            (refWarning ? `\n\n⚠︎ ${refWarning}` : ""),
           artifactCard: {
             title: useWorkbenchStore.getState().projectTitle,
             version: `v${useWorkbenchStore.getState().activeVersion}`,
@@ -678,6 +855,7 @@ export async function runMultimodalRefinementLoop(
       }
 
       // Vision critique actually failed (HTTP 500/504/network error): never hide this!
+      useWorkbenchStore.getState().setBuildResult(buildRes, authorData.changeTitle, authorData.changeReason);
       let critiqueErrMsg = critiqueFetchErr;
       if (!critiqueErrMsg && critiqueRes) {
         const errBody = (await critiqueRes.json().catch(() => ({}))) as { error?: string };
@@ -692,7 +870,7 @@ export async function runMultimodalRefinementLoop(
           `${authorData.summary}` +
           dimSummaryLine +
           (refWarning ? `\n\n⚠︎ ${refWarning}` : "") +
-          `\n\n⚠︎ Visual self-check failed (${critiqueErrMsg || "unknown error"}) — this build was not visually verified.`,
+          `\n\n⚠︎ Unverified: visual self-check failed (${critiqueErrMsg || "unknown error"}).`,
         artifactCard: {
           title: useWorkbenchStore.getState().projectTitle,
           version: `v${useWorkbenchStore.getState().activeVersion}`,

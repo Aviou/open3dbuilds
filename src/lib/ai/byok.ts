@@ -42,7 +42,7 @@ export const DEFAULT_BYOK: ByokConfig = {
   protocol: "anthropic",
   apiKey: "",
   baseUrl: "https://api.anthropic.com/v1",
-  modelId: "claude-sonnet-4-5",
+  modelId: "claude-sonnet-4-6",
   supportsVision: true,
   requiresKey: true,
   maxVisionRounds: 3,

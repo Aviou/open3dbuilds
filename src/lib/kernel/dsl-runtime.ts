@@ -507,6 +507,14 @@ export interface ManifoldApi {
     sphere(radius: number, circularSegments?: number): ManifoldObj;
     union(a: ManifoldObj, b: ManifoldObj): ManifoldObj;
     difference(a: ManifoldObj, b: ManifoldObj): ManifoldObj;
+    extrude?(
+      polygons: Array<Array<[number, number]>>,
+      height: number,
+      nDivisions?: number,
+      twistDegrees?: number,
+      scaleTop?: [number, number],
+      center?: boolean,
+    ): ManifoldObj;
     ofMesh?(mesh: unknown): ManifoldObj;
     levelSet?(
       sdf: (pos: [number, number, number]) => number,
@@ -2061,6 +2069,65 @@ function rawToManifold(raw: RawMesh, mApi: ManifoldApi): ManifoldObj | null {
   }
 }
 
+function cleanPolygonLoop2d(pts: Array<[number, number]>): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  for (const p of pts) {
+    if (!Number.isFinite(p[0]) || !Number.isFinite(p[1])) continue;
+    if (out.length === 0 || Math.hypot(p[0] - out[out.length - 1][0], p[1] - out[out.length - 1][1]) > 1e-4) {
+      out.push([p[0], p[1]]);
+    }
+  }
+  while (out.length > 1 && Math.hypot(out[0][0] - out[out.length - 1][0], out[0][1] - out[out.length - 1][1]) <= 1e-4) {
+    out.pop();
+  }
+  return out;
+}
+
+function polygonSignedArea2d(pts: Array<[number, number]>): number {
+  let a = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const [x0, y0] = pts[i];
+    const [x1, y1] = pts[(i + 1) % pts.length];
+    a += x0 * y1 - x1 * y0;
+  }
+  return a * 0.5;
+}
+
+function inferCustomPartProcess(prims: CustomPrimitiveSpec[]): PartProcess {
+  const explicit = prims.find((p) => p.process)?.process;
+  if (explicit) return explicit;
+  const allReference = prims.every((p) =>
+    /\b(reference|placeholder|dummy|mockup|solder\s*spool|spool\s*placeholder)\b|参考|占位/i.test(p.name),
+  );
+  if (allReference) return "reference";
+  return "print";
+}
+
+function formatCustomMaterialLabel(matKind: MaterialKind, process: PartProcess): string {
+  if (process === "reference") return "Reference context";
+  if (process === "buy") {
+    const buyLabels: Partial<Record<MaterialKind, string>> = {
+      aluminum: "Hardware · Aluminum",
+      brass: "Hardware · Brass",
+      rubber: "Hardware · Rubber",
+      acrylic: "Hardware · Acrylic",
+    };
+    return buyLabels[matKind] ?? `Hardware · ${matKind.toUpperCase()}`;
+  }
+  const printLabels: Record<MaterialKind, string> = {
+    pla: "PLA",
+    petg: "PETG",
+    matte: "Matte PLA",
+    aluminum: "Silver Silk PLA",
+    brass: "Gold Silk PLA",
+    acrylic: "Translucent PETG",
+    rubber: "TPU Flex",
+    wood: "Wood-Fill PLA",
+    ceramic: "Matte White PLA",
+  };
+  return printLabels[matKind] ?? "PLA";
+}
+
 /** Builds a centered Manifold solid for a CustomPrimitiveSpec, positioned in world space. */
 function buildWorldManifoldForPrim(
   prim: CustomPrimitiveSpec,
@@ -2068,6 +2135,7 @@ function buildWorldManifoldForPrim(
   segs: number,
   mApi: ManifoldApi,
   isSubtractor: boolean,
+  diagnostics?: KernelDiagnostic[],
 ): ManifoldObj | null {
   const sx = Math.max(0.5, (prim.size[0] || 20) * scaleFactor);
   const sy = Math.max(0.5, (prim.size[1] || 20) * scaleFactor);
@@ -2080,7 +2148,80 @@ function buildWorldManifoldForPrim(
 
   try {
     const hasEdgeFinish = Boolean(!isSubtractor && (prim.bevel || prim.filletMm || prim.chamferMm));
-    if (prim.kind === "cylinder" && (isSubtractor || !hasEdgeFinish)) {
+    if (prim.kind === "extrude_polygon") {
+      if (!prim.profile2d || prim.profile2d.length < 3) {
+        diagnostics?.push({
+          severity: "error",
+          code: "EXTRUDE_POLYGON_INVALID",
+          message: `Primitive "${prim.name}" (extrude_polygon) is missing a valid 2D profile (>= 3 vertices).`,
+        });
+        return null;
+      }
+      const scaledOuter = cleanPolygonLoop2d(
+        prim.profile2d.map(([x, y]) => [x * scaleFactor, y * scaleFactor] as [number, number]),
+      );
+      if (scaledOuter.length < 3 || Math.abs(polygonSignedArea2d(scaledOuter)) < 1e-3) {
+        diagnostics?.push({
+          severity: "error",
+          code: "EXTRUDE_POLYGON_DEGENERATE",
+          message: `Primitive "${prim.name}" (extrude_polygon) has a degenerate or zero-area 2D polygon.`,
+        });
+        return null;
+      }
+      const outerCCW = polygonSignedArea2d(scaledOuter) < 0 ? scaledOuter.slice().reverse() : scaledOuter;
+      const holesCW: Array<Array<[number, number]>> = [];
+      for (const h of prim.holes2d ?? []) {
+        const cleaned = cleanPolygonLoop2d(
+          h.map(([x, y]) => [x * scaleFactor, y * scaleFactor] as [number, number]),
+        );
+        if (cleaned.length < 3 || Math.abs(polygonSignedArea2d(cleaned)) < 1e-3) continue;
+        holesCW.push(polygonSignedArea2d(cleaned) > 0 ? cleaned.slice().reverse() : cleaned);
+      }
+
+      // Native C++ Manifold.extrude handles arbitrary multi-hole polygons robustly without fragile hole bridging.
+      if (typeof Manifold.extrude === "function") {
+        try {
+          const extruded = Manifold.extrude([outerCCW, ...holesCW], sz, 0, 0, [1, 1], true);
+          if (extruded && !extruded.isEmpty?.()) {
+            local = extruded;
+          } else {
+            extruded?.delete();
+          }
+        } catch {
+          // Fall through to sequential outer - holes difference below
+        }
+      }
+      if (!local && typeof Manifold.extrude === "function") {
+        // Fallback: extrude outer polygon and subtract each hole polygon independently
+        let solid: ManifoldObj | null = Manifold.extrude([outerCCW], sz, 0, 0, [1, 1], true);
+        for (const hole of holesCW) {
+          if (!solid || solid.isEmpty?.()) break;
+          const holeCCW = hole.slice().reverse();
+          const cut = Manifold.extrude([holeCCW], sz + 2.0, 0, 0, [1, 1], true);
+          const next = solid.subtract(cut);
+          solid.delete();
+          cut.delete();
+          solid = next;
+        }
+        if (solid && !solid.isEmpty?.()) {
+          local = solid;
+        } else {
+          solid?.delete();
+        }
+      }
+      if (!local) {
+        const raw = makeExtrudedPolygonCentered(outerCCW, holesCW, sz);
+        local = rawToManifold(raw, mApi);
+      }
+      if (!local) {
+        diagnostics?.push({
+          severity: "error",
+          code: "EXTRUDE_POLYGON_FAILED",
+          message: `Primitive "${prim.name}" (extrude_polygon) could not be triangulated into a watertight solid.`,
+        });
+        return null;
+      }
+    } else if (prim.kind === "cylinder" && (isSubtractor || !hasEdgeFinish)) {
       let cyl = Manifold.cylinder(sz, sx * 0.5, sx * 0.5, segs, true);
       if (Math.abs(sy - sx) > 0.1 && typeof cyl.scale === "function") {
         const scaled = cyl.scale([1, sy / Math.max(0.1, sx), 1]);
@@ -2239,7 +2380,7 @@ export function buildCustomAssembly(
     const key = `${s.id}:${sIdx}`;
     const existing = boolManifolds.get(key);
     if (existing) return existing;
-    const m = buildWorldManifoldForPrim(s, scaleFactor, segs, manifoldApi, true);
+    const m = buildWorldManifoldForPrim(s, scaleFactor, segs, manifoldApi, true, diagnostics);
     if (!m) return null;
     const entry = {
       op: (s.operation === "intersect" ? "intersect" : "subtract") as "subtract" | "intersect",
@@ -2277,7 +2418,10 @@ export function buildCustomAssembly(
       }
 
       const hasShellModifier = group.primitives.some((p) => Boolean(p.shellThicknessMm && p.shellThicknessMm > 0));
-      const needsManifold = (!isSingle || hasShellModifier || matchingBoolIndices.length > 0) && Boolean(manifoldApi);
+      const hasComplexPolygon = group.primitives.some((p) => p.kind === "extrude_polygon");
+      const needsManifold =
+        (!isSingle || hasShellModifier || hasComplexPolygon || matchingBoolIndices.length > 0) && Boolean(manifoldApi);
+      const groupProcess = inferCustomPartProcess(group.primitives);
       const cacheKey = partCache
         ? `cpart:${fnv1a32(
             JSON.stringify({
@@ -2305,7 +2449,7 @@ export function buildCustomAssembly(
               : makeMatrix16(wx, wy, wz, rx, ry, rz),
           colorHex: group.colorHex || "#c4694b",
           material: group.material ?? "pla",
-          materialLabel: `${(group.material ?? "pla").toUpperCase()}`,
+          materialLabel: formatCustomMaterialLabel(group.material ?? "pla", groupProcess),
           explodeDir: [Math.cos(radialAngle) * 35, Math.sin(radialAngle) * 35, 18 * (i % 3)],
         });
         continue;
@@ -2341,7 +2485,7 @@ export function buildCustomAssembly(
         let currentSolid: ManifoldObj | null = null;
         try {
           for (const prim of group.primitives) {
-            let partSolid = buildWorldManifoldForPrim(prim, scaleFactor, segs, manifoldApi, false);
+            let partSolid = buildWorldManifoldForPrim(prim, scaleFactor, segs, manifoldApi, false, diagnostics);
             if (!partSolid) continue;
 
             // Apply primitive-scoped cutouts BEFORE unioning into the monolithic group
@@ -2461,6 +2605,7 @@ export function buildCustomAssembly(
         { walls: 3, infill: 25, layerHeightMm: 0.2, supports: false },
         engineUsed,
       );
+      built.part.process = groupProcess;
 
       // Attach real feature list reflecting the actual primitives & cuts in this custom part
       built.part.features = [
@@ -2512,7 +2657,7 @@ export function buildCustomAssembly(
           : makeMatrix16(wx, wy, wz, rx, ry, rz),
         colorHex: group.colorHex || "#c4694b",
         material: matKind,
-        materialLabel: `${matKind.toUpperCase()}`,
+        materialLabel: formatCustomMaterialLabel(matKind, groupProcess),
         explodeDir: [Math.cos(radialAngle) * 35, Math.sin(radialAngle) * 35, 18 * (i % 3)],
       });
     }
