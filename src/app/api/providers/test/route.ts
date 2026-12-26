@@ -1,15 +1,15 @@
 // Live provider probe for the mandatory verified-key gate.
 //
 // Pure and stateless: no cookies, no session, no vault, no disk. The key arrives in the
-// request body, is used for exactly one upstream call, and is never logged, echoed back
-// or persisted. The response carries only a verdict, a latency and the model id.
+// request body, is used for exactly one upstream probe (with automatic dialect retry for
+// newer OpenAI GPT/reasoning models), and is never logged, echoed back or persisted.
 
-export const maxDuration = 15;
+import { probeProviderEndpoint, type ProbeProtocol } from "@/lib/ai/provider-probe";
 
-/** Upstream probe budget. Kept well inside `maxDuration` so we always answer with JSON. */
-const PROBE_TIMEOUT_MS = 5000;
+export const maxDuration = 30;
 
-type Protocol = "openai-compatible" | "anthropic" | "google";
+/** Upstream probe budget (20s accommodates slower reasoning models like GPT-5 / o3 / R1). */
+const PROBE_TIMEOUT_MS = 20_000;
 
 interface TestRequestBody {
   protocol?: string;
@@ -18,7 +18,7 @@ interface TestRequestBody {
   modelId?: string;
 }
 
-function normalizeProtocol(raw: string | undefined): Protocol {
+function normalizeProtocol(raw: string | undefined): ProbeProtocol {
   if (raw === "anthropic") return "anthropic";
   if (raw === "google") return "google";
   return "openai-compatible";
@@ -58,8 +58,6 @@ function ssrfRejection(url: URL, isProduction: boolean): string | null {
   const octets = ipv4Octets(host);
 
   if (!isProduction) {
-    // Local development: allow loopback over plain HTTP for local model runtimes, and
-    // still refuse the cloud metadata address, which is never a model endpoint.
     if (host === "169.254.169.254" || host === "metadata.google.internal") {
       return "Cloud metadata addresses are never a model endpoint.";
     }
@@ -82,87 +80,11 @@ function ssrfRejection(url: URL, isProduction: boolean): string | null {
       }
     }
   }
-  // IPv6 unique-local (fc00::/7) and link-local (fe80::/10)
   if (/^(f[cd][0-9a-f]{2}):/i.test(host) || /^fe[89ab][0-9a-f]:/i.test(host)) {
     return "Private IPv6 address ranges are not reachable from the deployment.";
   }
 
   return null;
-}
-
-/** Per-protocol probe: a one-token completion is the only call that proves a key works. */
-function buildProbe(
-  protocol: Protocol,
-  baseUrl: string,
-  apiKey: string,
-  modelId: string,
-): { url: string; init: RequestInit } {
-  const root = baseUrl.replace(/\/+$/, "");
-
-  if (protocol === "anthropic") {
-    return {
-      url: `${root}/messages`,
-      init: {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-api-key": apiKey,
-          "anthropic-version": "2023-06-01",
-        },
-        body: JSON.stringify({
-          model: modelId,
-          max_tokens: 1,
-          messages: [{ role: "user", content: "Hi" }],
-        }),
-      },
-    };
-  }
-
-  if (protocol === "google") {
-    return {
-      url: `${root}/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-      init: {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: "Hi" }] }],
-          generationConfig: { maxOutputTokens: 1 },
-        }),
-      },
-    };
-  }
-
-  return {
-    url: `${root}/chat/completions`,
-    init: {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
-      },
-      body: JSON.stringify({
-        model: modelId,
-        max_tokens: 1,
-        messages: [{ role: "user", content: "Hi" }],
-      }),
-    },
-  };
-}
-
-/** Pulls the clearest sentence out of an upstream error body without echoing the key. */
-function readUpstreamError(text: string): string {
-  try {
-    const parsed = JSON.parse(text) as {
-      error?: { message?: string } | string;
-      message?: string;
-    };
-    if (typeof parsed.error === "string") return parsed.error;
-    if (parsed.error?.message) return parsed.error.message;
-    if (parsed.message) return parsed.message;
-  } catch {
-    // Not JSON — fall through to the raw snippet.
-  }
-  return text.slice(0, 180).trim() || "Provider rejected the request.";
 }
 
 export async function POST(req: Request) {
@@ -200,38 +122,13 @@ export async function POST(req: Request) {
     return Response.json({ ok: false, status: 400, error: rejection }, { status: 400 });
   }
 
-  const probe = buildProbe(protocol, url.toString(), apiKey, modelId);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
-  const startedAt = Date.now();
+  const result = await probeProviderEndpoint({
+    protocol,
+    baseUrl: url.toString(),
+    apiKey,
+    modelId,
+    timeoutMs: PROBE_TIMEOUT_MS,
+  });
 
-  try {
-    const res = await fetch(probe.url, { ...probe.init, signal: controller.signal, cache: "no-store" });
-    const latencyMs = Date.now() - startedAt;
-
-    if (res.ok) {
-      return Response.json({ ok: true, latencyMs, model: modelId });
-    }
-
-    const text = await res.text().catch(() => "");
-    return Response.json(
-      { ok: false, status: res.status, latencyMs, error: readUpstreamError(text) },
-      { status: 200 },
-    );
-  } catch (err) {
-    const aborted = err instanceof Error && err.name === "AbortError";
-    return Response.json(
-      {
-        ok: false,
-        status: aborted ? 504 : 502,
-        latencyMs: Date.now() - startedAt,
-        error: aborted
-          ? `No response within ${PROBE_TIMEOUT_MS / 1000}s — check the base URL is reachable.`
-          : `Could not reach ${url.host}: ${err instanceof Error ? err.message : "network error"}`,
-      },
-      { status: 200 },
-    );
-  } finally {
-    clearTimeout(timer);
-  }
+  return Response.json(result, { status: 200 });
 }

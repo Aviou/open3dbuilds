@@ -2,6 +2,7 @@
 
 import { streamText } from "ai";
 import { extractByokFromRequest, resolveModelForRole } from "@/lib/ai/model-router";
+import { supportsCustomTemperature } from "@/lib/ai/provider-probe";
 import { sanitizeAiError } from "@/lib/ai/error-sanitize";
 import { ORCHESTRATOR_PROMPT } from "@/lib/ai/prompts";
 
@@ -36,7 +37,7 @@ export async function POST(req: Request) {
         .filter(Boolean)
         .join("\n"),
       messages: body.messages,
-      temperature: 0.25,
+      ...(supportsCustomTemperature(resolved.modelId) ? { temperature: 0.25 } : {}),
     });
 
     return result.toTextStreamResponse();

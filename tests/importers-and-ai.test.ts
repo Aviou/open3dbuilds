@@ -6,6 +6,12 @@ import { buildFacesMetaFromMesh } from "@/lib/kernel/topo-naming";
 import { computeBBox, processNormalsAndCrispEdges } from "@/lib/kernel/normals-and-edges";
 import { toAiImagePart } from "@/lib/ai/image-part";
 import { sanitizeAiError } from "@/lib/ai/error-sanitize";
+import {
+  buildProviderProbe,
+  probeProviderEndpoint,
+  supportsCustomTemperature,
+  usesMaxCompletionTokens,
+} from "@/lib/ai/provider-probe";
 import { buildCustomBuildPlan } from "@/lib/kernel/custom-metadata";
 import type { PackedPartMesh } from "@/workers/protocol";
 
@@ -115,5 +121,81 @@ describe("AI Image Payloads, Error Sanitization & Custom Metadata", () => {
     const json = JSON.stringify(plan).toLowerCase();
     assert.ok(!json.includes("rubber") && !json.includes("usb-c") && !json.includes("hinge"));
     assert.equal(plan.bom.length, 1);
+  });
+
+  it("probes new OpenAI GPT/reasoning models with max_completion_tokens, retries 400 dialect mismatches, and falls back to /responses", async () => {
+    assert.equal(usesMaxCompletionTokens("gpt-5"), true);
+    assert.equal(usesMaxCompletionTokens("gpt-5.2"), true);
+    assert.equal(usesMaxCompletionTokens("o3"), true);
+    assert.equal(usesMaxCompletionTokens("o4-mini"), true);
+    assert.equal(usesMaxCompletionTokens("gpt-4o"), false);
+    assert.equal(supportsCustomTemperature("gpt-5"), false);
+    assert.equal(supportsCustomTemperature("o3"), false);
+    assert.equal(supportsCustomTemperature("gpt-4o"), true);
+
+    // 1. Direct GPT-5 probe immediately uses max_completion_tokens (not max_tokens)
+    const gpt5Probe = buildProviderProbe("openai-compatible", "https://api.openai.com/v1", "sk-test", "gpt-5");
+    const gpt5Body = JSON.parse(String(gpt5Probe.init.body));
+    assert.equal(gpt5Body.max_completion_tokens, 16);
+    assert.equal(gpt5Body.max_tokens, undefined);
+
+    // 2. Unfamiliar future GPT model rejects max_tokens -> automatic retry with max_completion_tokens succeeds
+    const seenPayloads: Array<Record<string, unknown>> = [];
+    const mockFetchRetry = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const payload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      seenPayloads.push(payload);
+      if ("max_tokens" in payload) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              message: "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.",
+            },
+          }),
+          { status: 400 },
+        );
+      }
+      return new Response(JSON.stringify({ id: "ok" }), { status: 200 });
+    }) as typeof fetch;
+
+    const retryRes = await probeProviderEndpoint(
+      {
+        protocol: "openai-compatible",
+        baseUrl: "https://api.openai.com/v1",
+        apiKey: "sk-test",
+        modelId: "gpt-7-preview",
+      },
+      mockFetchRetry,
+    );
+    assert.equal(retryRes.ok, true);
+    assert.equal(seenPayloads.length, 2);
+    assert.equal(seenPayloads[1].max_completion_tokens, 16);
+
+    // 3. Responses-only model rejected by /chat/completions -> automatic /responses retry succeeds
+    const seenUrls: string[] = [];
+    const mockFetchResponses = (async (url: string | URL | Request) => {
+      const u = String(url);
+      seenUrls.push(u);
+      if (u.endsWith("/chat/completions")) {
+        return new Response(
+          JSON.stringify({
+            error: { message: "This is not a chat model and thus not supported in the v1/chat/completions endpoint. Did you mean to use v1/responses?" },
+          }),
+          { status: 404 },
+        );
+      }
+      return new Response(JSON.stringify({ id: "resp_ok" }), { status: 200 });
+    }) as typeof fetch;
+
+    const respRes = await probeProviderEndpoint(
+      {
+        protocol: "openai-compatible",
+        baseUrl: "https://proxy.example.com/v1",
+        apiKey: "sk-test",
+        modelId: "gpt-5-pro",
+      },
+      mockFetchResponses,
+    );
+    assert.equal(respRes.ok, true);
+    assert.ok(seenUrls[seenUrls.length - 1].endsWith("/responses"));
   });
 });

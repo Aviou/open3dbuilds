@@ -48,12 +48,12 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     category: "Direct Frontier",
     protocol: "openai",
     defaultBaseUrl: "https://api.openai.com/v1",
-    defaultModel: "gpt-4o",
-    recommendedModels: ["gpt-4o", "gpt-4.1", "gpt-4.1-mini", "o3", "o4-mini"],
+    defaultModel: "gpt-5",
+    recommendedModels: ["gpt-5", "gpt-5-mini", "gpt-5.2", "gpt-4.1", "gpt-4o", "o3", "o4-mini"],
     supportsVision: true,
     requiresKey: true,
     keyPlaceholder: "sk-...",
-    description: "Direct OpenAI API with GPT-4o / o3 reasoning & vision",
+    description: "Direct OpenAI API with GPT-5 / GPT-4.1 / o3 reasoning & vision",
   },
   {
     presetId: "google",
@@ -195,6 +195,7 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     recommendedModels: [
       "anthropic/claude-sonnet-4.5",
       "google/gemini-2.5-pro",
+      "openai/gpt-5",
       "openai/gpt-4o",
       "deepseek/deepseek-chat",
     ],

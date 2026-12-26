@@ -10,6 +10,7 @@ import { createOpenAI } from "@ai-sdk/openai";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import type { LanguageModel } from "ai";
 import type { AgentRole, ProviderProtocol } from "./byok";
+import { isResponsesOnlyModel } from "./provider-probe";
 
 export type { AgentRole, ProviderProtocol };
 
@@ -68,12 +69,16 @@ function createLanguageModelForProvider(
 
   // OpenAI & every OpenAI-compatible endpoint (DeepSeek, xAI, Qwen, Kimi, GLM, Groq,
   // Together, SiliconFlow, OpenRouter, Vercel AI Gateway, Ollama, LM Studio, vLLM, custom).
-  // `.chat()` targets /v1/chat/completions, which all of them implement.
+  // Official OpenAI Responses-only models (`gpt-5-pro`, `gpt-5-codex`, `o3-pro`) route via
+  // `.responses()`; everything else targets `/v1/chat/completions`, which all providers implement.
   const isDefault = !cleanUrl || cleanUrl === DEFAULT_BASE_URL.openai;
   const client = createOpenAI({
     apiKey: effectiveKey,
     ...(isDefault ? {} : { baseURL: cleanUrl }),
   });
+  if (isDefault && isResponsesOnlyModel(modelId)) {
+    return client.responses(modelId);
+  }
   return client.chat(modelId);
 }
 
