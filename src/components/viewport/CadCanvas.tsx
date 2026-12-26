@@ -825,9 +825,15 @@ function CadCameraRig({ overallBbox }: { overallBbox: [number, number, number, n
     camera.up.set(0, 0, 1);
   }, [camera]);
 
-  // Smooth camera glide when user picks a standard CAD view (1..7, Home, Fit, Reset)
+  // Smooth camera glide when user picks a standard CAD view (1..7, Home, Fit, Reset).
+  // Track the last handled request `seq` so subsequent bbox/slider changes NEVER re-trigger
+  // an old camera preset and yank the user's view back!
+  const lastHandledPresetSeqRef = useRef(0);
   useEffect(() => {
     if (!cameraPresetRequest || !controlsRef.current) return;
+    if (cameraPresetRequest.seq <= lastHandledPresetSeqRef.current) return;
+    lastHandledPresetSeqRef.current = cameraPresetRequest.seq;
+
     const [x0, y0, z0, x1, y1, z1] = overallBbox;
     const center = new THREE.Vector3((x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5);
     const span = Math.max(85, Math.hypot(x1 - x0, y1 - y0, z1 - z0));

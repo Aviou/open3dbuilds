@@ -22,11 +22,43 @@ class AiRequestError extends Error {
   }
 }
 
-const NEW_OBJECT_NOUN_RE =
-  /\b(create|design|build a|make a|new |lamp|bracket|holder|enclosure|box|vase|organizer|dock|cup|case|plate|stand|mount|clip|hook|tray|cover|lid|housing|adapter|gear|clamp|shelf|rack|container|caddy|figurine|knob|handle|spacer|flange|bezel|frame|cradle|support|pen cup|phone stand|tripod|raspberry|controller)\b/i;
+/**
+ * Explicit phrases where the user asks to discard the open model and start from scratch.
+ * Inside an active workbench with a loaded model, any normal feedback ("The lid is too loose",
+ * "The hook should hold two headphones", "Add 4 mounting holes") defaults to EDITING the
+ * current model rather than wiping it and its version history.
+ */
+const EXPLICIT_NEW_BUILD_RE =
+  /\b(start over|from scratch|brand new|new build|new model|new design|create a new|build a new|design a new|make a new|instead (make|build|create|design)|replace (it|this) with a|forget this)\b|重新做一个|另做一个|新建一个|从头做一个|换成新的/i;
 
-const EDIT_EXISTING_RE =
-  /\b(make it|make the|taller|shorter|wider|narrower|thicker|thinner|bigger|smaller|scale|resize|recolor|change (the )?color|change its|add \d+ |add a hole|add holes|remove the|move the|shift the|adjust|tweak|modify|update the|raise|lower|increase|decrease|visual inspection|visual check)\b|加高|改高|改色|换色|变宽|加宽|加厚|缩小|放大|微调|修改|把.*改|现有|当前/i;
+/** Classifies whether a user message intends to start a fresh object or edit the active model. */
+export function classifyPromptIntent(
+  userPrompt: string,
+  hasCurrentModel: boolean,
+  opts?: { freshBuild?: boolean; hasPins?: boolean },
+): "new" | "edit" {
+  if (opts?.freshBuild || !hasCurrentModel) return "new";
+  if (opts?.hasPins) return "edit";
+  if (EXPLICIT_NEW_BUILD_RE.test(userPrompt)) return "new";
+  return "edit";
+}
+
+let activeAbortController: AbortController | null = null;
+
+/** Aborts any in-flight AI generation / vision-critique loop immediately so no extra credits are spent. */
+export function abortActiveRefinementLoop(): void {
+  if (activeAbortController) {
+    activeAbortController.abort();
+    activeAbortController = null;
+  }
+  const st = useWorkbenchStore.getState();
+  st.setChatBusy(false, null);
+  st.setAgentCursor({ active: false, following: false, label: "" });
+}
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && (err.name === "AbortError" || /aborted/i.test(err.message));
+}
 
 function isTimeoutError(err: unknown): boolean {
   if (err instanceof AiRequestError && (err.status === 408 || err.status === 504 || err.status === 524)) {
@@ -66,14 +98,21 @@ export async function runMultimodalRefinementLoop(
   const promptWithPins = pinBlock ? `${userPrompt}\n\n${pinBlock}` : userPrompt;
   const pinPayload = pinsForApi(openPins);
 
+  // Cancel any stale in-flight loop and bind a fresh AbortController for this run
+  if (activeAbortController) {
+    activeAbortController.abort();
+  }
+  const abortController = new AbortController();
+  activeAbortController = abortController;
+  const { signal } = abortController;
+
   const hasCurrentModel =
     st.parts.length > 0 || Boolean(st.customSpec) || Boolean(st.importedModel) || st.assemblyId !== "custom";
   const hasPins = openPins.length > 0;
-  const looksLikeEdit = hasPins || (hasCurrentModel && EDIT_EXISTING_RE.test(userPrompt));
-  const looksLikeNewObject =
-    Boolean(opts?.freshBuild) ||
-    !hasCurrentModel ||
-    (!looksLikeEdit && NEW_OBJECT_NOUN_RE.test(userPrompt));
+  const looksLikeNewObject = classifyPromptIntent(userPrompt, hasCurrentModel, {
+    freshBuild: opts?.freshBuild,
+    hasPins,
+  }) === "new";
 
   // Starting a genuinely new object task clears any previous model so a failure never leaves
   // an unrelated assembly on screen or lets follow-up prompts edit the wrong object.
@@ -113,6 +152,7 @@ export async function runMultimodalRefinementLoop(
       const refRes = await fetch("/api/vision/analyze-ref", {
         method: "POST",
         headers,
+        signal,
         body: JSON.stringify({
           userPrompt,
           referenceImages,
@@ -150,6 +190,7 @@ export async function runMultimodalRefinementLoop(
         const sketchRes = await fetch("/api/sketch", {
           method: "POST",
           headers,
+          signal,
           body: JSON.stringify({
             userPrompt,
             blueprint,
@@ -172,6 +213,7 @@ export async function runMultimodalRefinementLoop(
     let lastCritique: VisionCritique | undefined;
 
     for (let round = 1; round <= maxRounds; round++) {
+      if (signal.aborted) break;
       st.setChatBusy(true, `CAD Author round ${round}/${maxRounds}...`);
       st.setAgentCursor({
         active: true,
@@ -185,12 +227,30 @@ export async function runMultimodalRefinementLoop(
       const prevParams = { ...currentState.params };
       const hadExistingVersion = currentState.versions.length > 0 && !looksLikeNewObject;
 
+      const geometryFeedback =
+        currentState.diagnostics.length > 0 || currentState.overlapHits.length > 0
+          ? {
+              diagnostics: currentState.diagnostics
+                .filter((d) => d.severity !== "info")
+                .map((d) => d.message)
+                .slice(0, 8),
+              overlaps: currentState.overlapHits.slice(0, 6).map((h) => ({
+                bodyA: h.bodyA,
+                bodyB: h.bodyB,
+                depthMm: h.depthMm,
+                atMm: h.atMm,
+                message: h.message,
+              })),
+            }
+          : undefined;
+
       const authorRes = await fetch("/api/cad-author", {
         method: "POST",
         headers: {
           ...headers,
           "x-keepalive": "1",
         },
+        signal,
         body: JSON.stringify({
           userPrompt: promptWithPins,
           assemblyId: currentState.assemblyId,
@@ -202,6 +262,7 @@ export async function runMultimodalRefinementLoop(
           blueprint,
           referenceImages,
           previousCritique: lastCritique,
+          geometryFeedback,
           iteration: round,
           customModelId: byok.modelId,
           customSupportsVision: byok.supportsVision,
@@ -265,6 +326,8 @@ export async function runMultimodalRefinementLoop(
         break;
       }
 
+      if (signal.aborted) break;
+
       if (customChanged && authorData.customAssembly) {
         useWorkbenchStore
           .getState()
@@ -273,7 +336,7 @@ export async function runMultimodalRefinementLoop(
         useWorkbenchStore.getState().patchParams(paramUpdates);
       }
 
-      // Deterministic Hybrid Kernel rebuild
+      // Deterministic Hybrid Kernel rebuild (and mark signature so WorkbenchShell skips duplicate build)
       const postEditState = useWorkbenchStore.getState();
       const buildRes = await supervisor.build({
         assemblyId: postEditState.assemblyId,
@@ -282,12 +345,23 @@ export async function runMultimodalRefinementLoop(
         customSpec: postEditState.customSpec,
         quality: "standard",
       });
+      if (signal.aborted) break;
+      if (typeof window !== "undefined") {
+        (window as unknown as { __o3dPrebuiltSig?: string }).__o3dPrebuiltSig = JSON.stringify({
+          assemblyId: postEditState.assemblyId,
+          params: postEditState.params,
+          suppressedFeatures: postEditState.suppressedFeatures,
+          customSpec: postEditState.customSpec,
+        });
+      }
       useWorkbenchStore.getState().setBuildResult(buildRes, authorData.changeTitle, authorData.changeReason);
 
-      // The build above is the proof the pins were acted on, so resolve them now and hand
-      // each popover the model's own concise reply.
-      if (pinPayload.length > 0) {
-        useWorkbenchStore.getState().resolveOpenPins(authorData.summary);
+      // Resolve ONLY the specific pins that were submitted with this prompt, never unrelated open pins
+      if (openPins.length > 0) {
+        useWorkbenchStore.getState().resolveOpenPins(
+          authorData.summary,
+          openPins.map((p) => p.id),
+        );
       }
 
       // Render pure-CPU 2×SSAA 1280×960 4-view contact sheet + hatched section cut
@@ -320,6 +394,7 @@ export async function runMultimodalRefinementLoop(
         critiqueRes = await fetch("/api/vision/critique", {
           method: "POST",
           headers,
+          signal,
           body: JSON.stringify({
             userPrompt: promptWithPins,
             blueprintJson: blueprint,
@@ -427,6 +502,13 @@ export async function runMultimodalRefinementLoop(
       break;
     }
   } catch (err) {
+    if (signal.aborted || isAbortError(err)) {
+      useWorkbenchStore.getState().addChatMessage({
+        role: "assistant",
+        content: "Stopped generation.",
+      });
+      return;
+    }
     const cleanMsg = sanitizeAiError(err, "Unknown error");
     const timedOut = isTimeoutError(err);
     const authErr = isAuthOrConfigError(err);
@@ -454,6 +536,9 @@ export async function runMultimodalRefinementLoop(
       useWorkbenchStore.getState().setGenerationError(content, retryPayload);
     }
   } finally {
+    if (activeAbortController === abortController) {
+      activeAbortController = null;
+    }
     useWorkbenchStore.getState().setChatBusy(false, null);
     useWorkbenchStore.getState().setAgentCursor({ active: false, following: false, label: "" });
   }

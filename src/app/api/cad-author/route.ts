@@ -32,6 +32,11 @@ export async function POST(req: Request) {
       blueprint?: unknown;
       referenceImages?: string[];
       previousCritique?: unknown;
+      /** Live kernel diagnostics & pairwise overlap hits fed back so AI fixes real geometry defects. */
+      geometryFeedback?: {
+        diagnostics?: string[];
+        overlaps?: Array<{ bodyA: string; bodyB: string; depthMm: number; atMm: [number, number, number]; message: string }>;
+      };
       iteration?: number;
       customModelId?: string;
       customSupportsVision?: boolean;
@@ -61,6 +66,10 @@ export async function POST(req: Request) {
       body.blueprint ? `Reference DesignBlueprint: ${JSON.stringify(body.blueprint)}` : "",
       body.previousCritique
         ? `Previous Vision Critic Feedback (FIX ALL CRITICAL/MAJOR DEFECTS): ${JSON.stringify(body.previousCritique)}`
+        : "",
+      body.geometryFeedback &&
+      ((body.geometryFeedback.diagnostics?.length ?? 0) > 0 || (body.geometryFeedback.overlaps?.length ?? 0) > 0)
+        ? `Deterministic Kernel Geometry Feedback (FIX THESE REAL GEOMETRY/INTERFERENCE ISSUES): ${JSON.stringify(body.geometryFeedback)}`
         : "",
     ]
       .filter(Boolean)

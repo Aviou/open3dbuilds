@@ -66,6 +66,16 @@ export const VisionCritiqueSchema = z.object({
 
 export type VisionCritique = z.infer<typeof VisionCritiqueSchema>;
 
+export const CustomParamDefSchema = z.object({
+  key: z.string().regex(/^[a-zA-Z_][a-zA-Z0-9_]*$/),
+  label: z.string(),
+  value: z.number(),
+  min: z.number(),
+  max: z.number(),
+  step: z.number().positive(),
+  unit: z.enum(["mm", "deg", "count", "ratio"]),
+});
+
 export const CustomPrimitiveSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -80,6 +90,10 @@ export const CustomPrimitiveSchema = z.object({
     "sdf_gyroid",
     "extrude_polygon",
     "revolve_profile",
+    "spur_gear",
+    "pcb_standoff",
+    "vent_grille",
+    "bolt_pattern",
   ]),
   operation: z
     .enum(["add", "subtract", "intersect"])
@@ -96,17 +110,25 @@ export const CustomPrimitiveSchema = z.object({
   targetIds: z
     .array(z.string())
     .optional()
-    .describe("Optional list of 'add' primitive ids or partGroup names to cut/intersect with this primitive. Omit to apply to all overlapping 'add' solids."),
+    .describe("Optional list of 'add' primitive ids or partGroup names to cut/intersect with this primitive. For enclosure interior cavities, set targetIds to the outer shell id so internal standoffs inside the same partGroup are NOT cut away."),
   position: z
     .tuple([z.number(), z.number(), z.number()])
     .describe("3D geometric CENTER [cx, cy, cz] of the primitive in millimetres (Z-up). A part of height sz resting flat on Z=0 has cz = sz / 2."),
+  positionExpr: z
+    .tuple([z.string(), z.string(), z.string()])
+    .optional()
+    .describe("Optional arithmetic expressions using declared params keys (e.g. ['0', '0', 'height / 2'])."),
   rotationDeg: z
     .tuple([z.number(), z.number(), z.number()])
     .optional()
     .describe("Euler XYZ rotation in degrees around the primitive's center."),
   size: z
     .tuple([z.number(), z.number(), z.number()])
-    .describe("Full exterior dimensions [widthX, depthY, heightZ] in mm. For cylinder: [diameterX, diameterY, heightZ]. For cone/frustum: [bottomDiameter, topDiameter, heightZ]. For extrude_polygon: size[2] is extrusion thickness in mm."),
+    .describe("Full exterior dimensions [widthX, depthY, heightZ] in mm. For cylinder: [diameterX, diameterY, heightZ]. For cone/frustum: [bottomDiameter, topDiameter, heightZ]. For pcb_standoff: [outerDia, boreDia, height]. For bolt_pattern: [spanX_or_bcd, spanY, heightZ]. For vent_grille: [spanX, spanY, cutDepthZ]."),
+  sizeExpr: z
+    .tuple([z.string(), z.string(), z.string()])
+    .optional()
+    .describe("Optional arithmetic expressions using declared params keys (e.g. ['outerDiameter', 'outerDiameter', 'height'])."),
   profile2d: z
     .array(z.tuple([z.number(), z.number()]))
     .min(3)
@@ -118,6 +140,23 @@ export const CustomPrimitiveSchema = z.object({
     .max(16)
     .optional()
     .describe("Optional 2D inner hole polygons for 'extrude_polygon'."),
+  repeat: z
+    .object({
+      count: z.number().int().min(1).max(36),
+      offsetMm: z.tuple([z.number(), z.number(), z.number()]).optional(),
+      angleDeg: z.number().optional(),
+    })
+    .optional()
+    .describe("Linear or polar array repetition (e.g. cooling fins, bolt ribs, radial bosses)."),
+  teeth: z.number().int().min(6).max(96).optional().describe("Tooth count for kind='spur_gear'."),
+  moduleMm: z.number().min(0.4).max(8).optional().describe("Gear module in mm for kind='spur_gear'."),
+  boreDiameter: z.number().min(1).max(100).optional().describe("Center bore diameter in mm for kind='spur_gear' or 'pcb_standoff'."),
+  backlashMm: z.number().min(0.05).max(1.0).optional().describe("FDM tooth clearance backlash in mm for kind='spur_gear'."),
+  slotCount: z.number().int().min(2).max(24).optional().describe("Number of parallel vent slots for kind='vent_grille'."),
+  slotWidth: z.number().min(1).max(20).optional().describe("Width of each slot in mm for kind='vent_grille'."),
+  holeCount: z.number().int().min(2).max(24).optional().describe("Number of holes for kind='bolt_pattern'."),
+  holeDiameter: z.number().min(1).max(40).optional().describe("Hole diameter in mm for kind='bolt_pattern'."),
+  patternMode: z.enum(["rect", "circle"]).optional().describe("'rect' (4-corner / grid) or 'circle' (bolt circle) for kind='bolt_pattern'."),
   bevel: z.number().optional(),
   colorHex: z.string(),
   material: z
@@ -129,7 +168,12 @@ export const CustomAssemblySchema = z.object({
   id: z.string(),
   title: z.string(),
   description: z.string(),
-  primitives: z.array(CustomPrimitiveSchema).min(1).max(32),
+  params: z
+    .array(CustomParamDefSchema)
+    .max(8)
+    .optional()
+    .describe("Optional interactive user sliders (e.g. height, width, wallThickness, holeDiameter) referenced by sizeExpr/positionExpr."),
+  primitives: z.array(CustomPrimitiveSchema).min(1).max(64),
 });
 
 export const CadAuthorOutputSchema = z.object({

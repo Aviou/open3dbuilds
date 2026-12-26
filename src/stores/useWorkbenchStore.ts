@@ -357,7 +357,7 @@ export interface WorkbenchState {
   updatePinNote: (id: string, patch: Partial<Pick<PinNote, "text" | "status" | "reply">>) => void;
   removePinNote: (id: string) => void;
   setActivePin: (id: string | null) => void;
-  resolveOpenPins: (reply: string) => void;
+  resolveOpenPins: (reply: string, pinIds?: string[]) => void;
   clearPinNotes: () => void;
   addComposerAnchorChip: (bodyId: string, positionMm: [number, number, number]) => void;
   removeComposerAnchorChip: (id: string) => void;
@@ -820,31 +820,49 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   setCustomAssembly: (spec, opts) => {
-    const paramDefs: ParamDef[] = spec.params ?? [
-      { key: "scale", label: "Overall Scale", value: 1.0, min: 0.5, max: 2.0, step: 0.05, unit: "ratio" },
-    ];
-    const params: Record<string, number> = {};
-    for (const d of paramDefs) params[d.key] = d.value;
+    const rawDefs: ParamDef[] =
+      spec.params && spec.params.length > 0
+        ? spec.params
+        : [{ key: "scale", label: "Overall Scale", value: 1.0, min: 0.5, max: 2.0, step: 0.05, unit: "ratio" }];
+    // Always ensure an overall scale slider is present alongside custom parametric sliders
+    const paramDefs: ParamDef[] = rawDefs.some((d) => d.key === "scale")
+      ? rawDefs
+      : [
+          ...rawDefs,
+          { key: "scale", label: "Overall Scale", value: 1.0, min: 0.5, max: 2.0, step: 0.05, unit: "ratio" },
+        ];
     const preserve = Boolean(opts?.preserveVersions);
-    set((state) => ({
-      assemblyId: "custom",
-      customSpec: spec,
-      // A real parametric recipe supersedes imported triangles.
-      importedModel: null,
-      projectTitle: spec.title,
-      paramDefs,
-      params,
-      suppressedFeatures: {},
-      hiddenBodies: {},
-      isolatedBodyId: null,
-      mode: state.mode === "stress_test" ? "editor" : state.mode,
-      versions: preserve ? state.versions : [],
-      activeVersion: preserve ? state.activeVersion : 1,
-      comparingVersion: null,
-      generationError: null,
-      lastFailedRequest: null,
-      isBuilding: true,
-    }));
+    set((state) => {
+      // Preserve any user-edited slider values whose key & range still apply when editing an existing model
+      const params: Record<string, number> = {};
+      for (const d of paramDefs) {
+        const prevVal = preserve ? state.params[d.key] : undefined;
+        if (typeof prevVal === "number" && Number.isFinite(prevVal) && prevVal >= d.min && prevVal <= d.max) {
+          params[d.key] = prevVal;
+        } else {
+          params[d.key] = d.value;
+        }
+      }
+      return {
+        assemblyId: "custom",
+        customSpec: spec,
+        // A real parametric recipe supersedes imported triangles.
+        importedModel: null,
+        projectTitle: spec.title,
+        paramDefs,
+        params,
+        suppressedFeatures: {},
+        hiddenBodies: {},
+        isolatedBodyId: null,
+        mode: state.mode === "stress_test" ? "editor" : state.mode,
+        versions: preserve ? state.versions : [],
+        activeVersion: preserve ? state.activeVersion : 1,
+        comparingVersion: null,
+        generationError: null,
+        lastFailedRequest: null,
+        isBuilding: true,
+      };
+    });
   },
 
   loadImportedModel: (model, digests) => {
@@ -892,6 +910,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   setBuildResult: (res, commitVersionTitle, commitReason) =>
     set((state) => {
+      // Never blank out an already-rendered valid model when a rebuild fails with a kernel error.
+      const hasFatalError = res.diagnostics.some((d) => d.severity === "error");
+      if (res.parts.length === 0 && hasFatalError && state.parts.length > 0) {
+        const errMsg = res.diagnostics.find((d) => d.severity === "error")?.message ?? "Kernel rebuild failed";
+        return {
+          isBuilding: false,
+          buildElapsedMs: res.elapsedMs,
+          wasmStatus: res.wasmStatus,
+          diagnostics: res.diagnostics,
+          toastMessage: `Build failed (${errMsg}) — kept previous valid geometry.`,
+        };
+      }
+
       let versions = state.versions;
       let activeVersion = state.activeVersion;
 
@@ -1097,12 +1128,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       return { pinNotes: kept, activePinId: state.activePinId === id ? null : state.activePinId };
     }),
   setActivePin: (activePinId) => set({ activePinId }),
-  resolveOpenPins: (reply) =>
-    set((state) => ({
-      pinNotes: state.pinNotes.map((p) =>
-        p.status === "open" ? { ...p, status: "resolved" as const, reply } : p,
-      ),
-    })),
+  resolveOpenPins: (reply, pinIds) =>
+    set((state) => {
+      const targetSet = pinIds && pinIds.length > 0 ? new Set(pinIds) : null;
+      return {
+        pinNotes: state.pinNotes.map((p) => {
+          if (p.status !== "open") return p;
+          if (targetSet && !targetSet.has(p.id)) return p;
+          return { ...p, status: "resolved" as const, reply };
+        }),
+      };
+    }),
   clearPinNotes: () => set({ pinNotes: [], activePinId: null }),
   addComposerAnchorChip: (bodyId, positionMm) =>
     set((state) => ({

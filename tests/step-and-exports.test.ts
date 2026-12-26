@@ -17,6 +17,7 @@ import { buildStepAp242 } from "@/lib/kernel/exporters/export-step";
 import { exportCustomSpecToAnalyticStep, type ReplicadLike } from "@/lib/kernel/exporters/export-step-brep";
 import { buildOneToOneTemplateSvg } from "@/lib/kernel/exporters/export-template";
 import { buildOfflineKitZip } from "@/lib/kernel/exporters/export-kit";
+import { buildMultiSlicer3mf } from "@/lib/kernel/exporters/export-3mf";
 import { SHOWCASE_ASSEMBLIES } from "@/lib/kernel/showcase-assemblies";
 import type { CustomAssemblySpec } from "@/workers/protocol";
 
@@ -244,5 +245,33 @@ describe("1:1 SVG Template & Offline kit.zip", () => {
       assert.ok(files.includes("files/plate-01.3mf"));
       assert.ok(files.includes("files/make.md"));
     }
+  });
+
+  it("splits overflowing multi-part assemblies across multiple plates in 3MF export", () => {
+    const bigSpec: CustomAssemblySpec = {
+      id: "multi-plate-test",
+      title: "Multi Plate Batch",
+      description: "6 large blocks that exceed a single 180x180 bed",
+      primitives: Array.from({ length: 6 }, (_, i) => ({
+        id: `block_${i}`,
+        name: `Block ${i + 1}`,
+        kind: "box" as const,
+        operation: "add" as const,
+        partGroup: `grp_${i}`,
+        position: [i * 110, 0, 10] as [number, number, number],
+        size: [95, 95, 20] as [number, number, number],
+        colorHex: "#c4694b",
+      })),
+    };
+    const built = buildCustomAssembly(bigSpec, { scale: 1 }, {}, "standard", mApi);
+    assert.equal(built.parts.length, 6);
+    const bytes = buildMultiSlicer3mf("Multi Plate Batch", built.parts, built.instances, {
+      bedSizeMm: [180, 180],
+      printerName: "Bambu Lab A1 mini",
+    });
+    const unzipped = unzipSync(bytes);
+    const settingsXml = new TextDecoder().decode(unzipped["Metadata/model_settings.config"]);
+    const plateMatches = settingsXml.match(/<plate>/g) ?? [];
+    assert.ok(plateMatches.length >= 3, `Expected >= 3 plates for 6x95mm blocks on 180mm bed, got ${plateMatches.length}`);
   });
 });

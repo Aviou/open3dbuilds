@@ -318,9 +318,16 @@ ${body.join("\n")}
  * browser's print dialog has nothing to scale and "Actual size" is the natural result.
  */
 export function printOneToOneTemplate(svg: string, projectTitle: string): void {
-  const win = window.open("", "_blank", "noopener,noreferrer,width=900,height=1100");
+  // Note: passing "noopener" in windowFeatures makes browsers return null per the HTML spec.
+  // Open normally, sever opener explicitly, then populate the printable 1:1 document.
+  const win = window.open("", "_blank", "width=900,height=1100");
   if (!win) {
     throw new Error("The browser blocked the print window — allow pop-ups for this site.");
+  }
+  try {
+    win.opener = null;
+  } catch {
+    // ignore read-only opener
   }
   const encoded = `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(svg)))}`;
   win.document.write(

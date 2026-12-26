@@ -4,7 +4,12 @@
 // STEP files import into Fusion 360, SolidWorks, and FreeCAD as true analytic solids.
 
 import type { CustomAssemblySpec, CustomPrimitiveSpec } from "@/workers/protocol";
-import { classifyRevolveProfile, groupAdditivePrimitives } from "@/lib/kernel/custom-grouping";
+import {
+  classifyRevolveProfile,
+  expandCustomSpec,
+  groupAdditivePrimitives,
+  isPrimitiveScopedBoolean,
+} from "@/lib/kernel/custom-grouping";
 
 // Minimal structural typing for Replicad so this module stays decoupled from global OC state
 // and can be called from both the CAD kernel Web Worker and automated Node tests.
@@ -228,8 +233,9 @@ export async function exportCustomSpecToAnalyticStep(
 ): Promise<{ bytes: Uint8Array; solidCount: number; volumeMm3?: number }> {
   const scaleFactor = params.scale ?? 1.0;
 
-  const addPrims = spec.primitives.filter((p) => !p.operation || p.operation === "add");
-  const boolPrims = spec.primitives.filter((p) => p.operation === "subtract" || p.operation === "intersect");
+  const expanded = expandCustomSpec(spec, params);
+  const addPrims = expanded.filter((p) => !p.operation || p.operation === "add");
+  const boolPrims = expanded.filter((p) => p.operation === "subtract" || p.operation === "intersect");
 
   const groups = groupAdditivePrimitives(addPrims, scaleFactor);
 
@@ -243,23 +249,10 @@ export async function exportCustomSpecToAnalyticStep(
   let allVolumesMeasured = true;
 
   for (const group of groups) {
-    let solid: ReplicadShape | null = null;
-    for (const prim of group.primitives) {
-      const partShape = buildReplicadPrimitive(replicad, prim, scaleFactor, false);
-      if (!partShape) continue;
-      if (!solid) {
-        solid = partShape;
-      } else {
-        try {
-          solid = solid.fuse(partShape);
-        } catch {
-          // If OCCT fuse fails on a degenerate tangency, fail analytic export so caller falls back cleanly
-          throw new Error(`OpenCASCADE fuse failed on part group "${group.name}".`);
-        }
-      }
-    }
-    if (!solid) continue;
-
+    // Partition primitive-scoped cuts (run BEFORE unioning so internal standoffs are preserved)
+    // vs group-wide cuts (run AFTER unioning).
+    const primTools = new Map<string, typeof toolShapes>();
+    const groupTools: typeof toolShapes = [];
     for (const tool of toolShapes) {
       if (!tool.shape) continue;
       const targets = tool.prim.targetIds;
@@ -272,6 +265,47 @@ export async function exportCustomSpecToAnalyticStep(
         );
         if (!matches) continue;
       }
+      if (isPrimitiveScopedBoolean(tool.prim, group)) {
+        for (const tid of tool.prim.targetIds ?? []) {
+          if (!group.primitiveIds.has(tid)) continue;
+          let arr = primTools.get(tid);
+          if (!arr) {
+            arr = [];
+            primTools.set(tid, arr);
+          }
+          arr.push(tool);
+        }
+      } else {
+        groupTools.push(tool);
+      }
+    }
+
+    let solid: ReplicadShape | null = null;
+    for (const prim of group.primitives) {
+      let partShape = buildReplicadPrimitive(replicad, prim, scaleFactor, false);
+      if (!partShape) continue;
+      for (const tool of primTools.get(prim.id) ?? []) {
+        if (!tool.shape) continue;
+        try {
+          partShape = tool.prim.operation === "intersect" ? partShape.intersect(tool.shape) : partShape.cut(tool.shape);
+        } catch {
+          // Non-overlapping cut on this primitive
+        }
+      }
+      if (!solid) {
+        solid = partShape;
+      } else {
+        try {
+          solid = solid.fuse(partShape);
+        } catch {
+          throw new Error(`OpenCASCADE fuse failed on part group "${group.name}".`);
+        }
+      }
+    }
+    if (!solid) continue;
+
+    for (const tool of groupTools) {
+      if (!tool.shape) continue;
       try {
         solid = tool.prim.operation === "intersect" ? solid.intersect(tool.shape) : solid.cut(tool.shape);
       } catch {

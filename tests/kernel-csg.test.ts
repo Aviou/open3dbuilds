@@ -218,6 +218,128 @@ describe("Manifold-3D custom CSG kernel", () => {
     assert.equal(builtCase.parts.length, 2, "Enclosure should produce 2 parts (fused case_base + case_lid)");
     assert.ok(builtCase.parts.every((p) => p.isWatertight));
   });
+
+  it("preserves internal PCB standoffs when cavity targets only outer_shell, and supports parametric formulas, mechanical library, and per-part cache", () => {
+    // 1. Hollow enclosure with 4 internal hollow PCB standoffs in the same partGroup
+    const shellOnlySpec: CustomAssemblySpec = {
+      id: "enclosure-shell-only",
+      title: "Shell Only",
+      description: "Baseline hollowed shell",
+      primitives: [
+        { id: "outer_shell", name: "Outer Shell", kind: "box", operation: "add", partGroup: "case_base", position: [0, 0, 12.5], size: [90, 60, 25], colorHex: "#2c3440" },
+        { id: "cavity", name: "Interior Cavity", kind: "box", operation: "subtract", targetIds: ["outer_shell"], position: [0, 0, 15.5], size: [84, 54, 24], colorHex: "#000000" },
+      ],
+    };
+    const withStandoffsSpec: CustomAssemblySpec = {
+      id: "enclosure-with-standoffs",
+      title: "SBC Case",
+      description: "Hollowed shell + 4 internal PCB standoffs in the same partGroup",
+      primitives: [
+        ...shellOnlySpec.primitives,
+        { id: "s1", name: "Standoff 1", kind: "pcb_standoff", operation: "add", partGroup: "case_base", position: [-30, -18, 6], size: [7, 2.8, 6], colorHex: "#2c3440" },
+        { id: "s2", name: "Standoff 2", kind: "pcb_standoff", operation: "add", partGroup: "case_base", position: [30, -18, 6], size: [7, 2.8, 6], colorHex: "#2c3440" },
+        { id: "s3", name: "Standoff 3", kind: "pcb_standoff", operation: "add", partGroup: "case_base", position: [-30, 18, 6], size: [7, 2.8, 6], colorHex: "#2c3440" },
+        { id: "s4", name: "Standoff 4", kind: "pcb_standoff", operation: "add", partGroup: "case_base", position: [30, 18, 6], size: [7, 2.8, 6], colorHex: "#2c3440" },
+      ],
+    };
+
+    const shellOnly = buildCustomAssembly(shellOnlySpec, { scale: 1 }, {}, "standard", mApi);
+    const withStandoffs = buildCustomAssembly(withStandoffsSpec, { scale: 1 }, {}, "standard", mApi);
+    assert.equal(withStandoffs.parts.length, 1);
+    assert.equal(withStandoffs.parts[0].isWatertight, true);
+    // 4 hollow standoffs: 4 * pi * (3.5^2 - 1.4^2) * 6 ≈ 776 mm³ added cleanly inside the hollowed cavity
+    const addedVol = withStandoffs.parts[0].volumeMm3 - shellOnly.parts[0].volumeMm3;
+    assert.ok(addedVol > 550 && addedVol < 1000, `Expected 4 intact standoffs (~776 mm³), got delta ${addedVol.toFixed(1)} mm³`);
+    // Custom feature timeline must reflect real primitives, never "Articulated Limb"
+    const featNames = withStandoffs.parts[0].features.map((f) => f.name).join(" ");
+    assert.ok(featNames.includes("Outer Shell") && featNames.includes("Interior Cavity"));
+    assert.ok(!featNames.includes("Articulated Limb"));
+
+    // 2. Parametric formula expressions + bolt_pattern + vent_grille + spur_gear + repeat + per-part cache
+    const parametricSpec: CustomAssemblySpec = {
+      id: "parametric-kit",
+      title: "Parametric Mechanical Kit",
+      description: "Live formulas, gear, bolt pattern, vent grille, and radial repeat",
+      params: [
+        { key: "plateH", label: "Plate Height", value: 10, min: 4, max: 30, step: 1, unit: "mm" },
+      ],
+      primitives: [
+        {
+          id: "plate",
+          name: "Mounting Plate",
+          kind: "box",
+          operation: "add",
+          position: [0, 0, 5],
+          positionExpr: ["0", "0", "plateH / 2"],
+          size: [70, 50, 10],
+          sizeExpr: ["70", "50", "plateH"],
+          colorHex: "#3e4652",
+        },
+        {
+          id: "bolts",
+          name: "Corner Bolts",
+          kind: "bolt_pattern",
+          operation: "subtract",
+          targetIds: ["plate"],
+          patternMode: "rect",
+          holeCount: 4,
+          holeDiameter: 5,
+          position: [0, 0, 5],
+          positionExpr: ["0", "0", "plateH / 2"],
+          size: [54, 34, 40],
+          colorHex: "#000000",
+        },
+        {
+          id: "vents",
+          name: "Cooling Grille",
+          kind: "vent_grille",
+          operation: "subtract",
+          targetIds: ["plate"],
+          slotCount: 4,
+          slotWidth: 3,
+          position: [0, 0, 5],
+          positionExpr: ["0", "0", "plateH / 2"],
+          size: [28, 18, 40],
+          colorHex: "#000000",
+        },
+        {
+          id: "gear",
+          name: "Drive Spur Gear",
+          kind: "spur_gear",
+          operation: "add",
+          teeth: 16,
+          moduleMm: 1.5,
+          boreDiameter: 6,
+          position: [75, 0, 5],
+          size: [27, 27, 10],
+          colorHex: "#c4694b",
+        },
+      ],
+    };
+
+    const cacheMap = new Map<string, ReturnType<typeof buildCustomAssembly>["parts"][number]>();
+    const cache = {
+      get: (k: string) => cacheMap.get(k),
+      set: (k: string, v: ReturnType<typeof buildCustomAssembly>["parts"][number]) => {
+        cacheMap.set(k, v);
+      },
+    };
+
+    const run1 = buildCustomAssembly(parametricSpec, { scale: 1, plateH: 10 }, {}, "standard", mApi, cache);
+    assert.equal(run1.parts.length, 2);
+    const p1 = run1.parts.find((p) => p.partId === "plate")!;
+    const g1 = run1.parts.find((p) => p.partId === "gear")!;
+    assert.equal(p1.isWatertight, true);
+    assert.equal(g1.isWatertight, true);
+    assert.ok(Math.abs((p1.bbox[5] - p1.bbox[2]) - 10) < 0.2);
+
+    // Change only plateH (10 -> 20): plate rebuilds taller, gear is reused straight from per-part cache!
+    const run2 = buildCustomAssembly(parametricSpec, { scale: 1, plateH: 20 }, {}, "standard", mApi, cache);
+    const p2 = run2.parts.find((p) => p.partId === "plate")!;
+    const g2 = run2.parts.find((p) => p.partId === "gear")!;
+    assert.ok(Math.abs((p2.bbox[5] - p2.bbox[2]) - 20) < 0.2, `Expected live height 20 mm, got ${p2.bbox[5] - p2.bbox[2]}`);
+    assert.equal(g2, g1, "Unchanged gear part should be reused verbatim from per-part DAG cache");
+  });
 });
 
 describe("Showcase assemblies parity", () => {

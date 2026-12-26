@@ -26,7 +26,9 @@ import {
   bboxesOverlap,
   classifyRevolveProfile,
   estimatePrimWorldBBox,
+  expandCustomSpec,
   groupAdditivePrimitives,
+  isPrimitiveScopedBoolean,
 } from "./custom-grouping";
 
 /** Reference desk slab footprint in mm (span away from the clamped edge, then depth). */
@@ -1887,6 +1889,22 @@ function buildCenteredPrimitiveRaw(
   isSubtractor: boolean,
   scaleFactor = 1,
 ): RawMesh {
+  if (prim.kind === "spur_gear") {
+    const teeth = Math.max(6, Math.min(96, Math.round(prim.teeth ?? 18)));
+    const mod = Math.max(0.4, Math.min(8, (prim.moduleMm ?? Math.max(0.8, sx / (teeth + 2))) * scaleFactor));
+    const backlash = Math.max(0.05, Math.min(1.0, (prim.backlashMm ?? 0.3) * scaleFactor));
+    const gearLoop = involuteGearLoop(teeth, mod, backlash, false, 3);
+    const rootR = (mod * teeth) * 0.5 - mod * 1.25;
+    const rawBoreR = ((prim.boreDiameter ?? Math.max(3, rootR * 0.7)) * scaleFactor) * 0.5;
+    const boreR = Math.max(0.8, Math.min(rootR * 0.78, rawBoreR));
+    const chamfer = Math.min(0.45, sz * 0.12);
+    return transformRaw(
+      makeAnnularSolid(gearLoop, circleLoop(boreR, gearLoop.length), sz, chamfer, chamfer),
+      0,
+      0,
+      -sz * 0.5,
+    );
+  }
   if (prim.kind === "extrude_polygon" && prim.profile2d && prim.profile2d.length >= 3) {
     const scaledProfile = prim.profile2d.map(([x, y]) => [x * scaleFactor, y * scaleFactor] as [number, number]);
     const scaledHoles = prim.holes2d?.map((h) => h.map(([x, y]) => [x * scaleFactor, y * scaleFactor] as [number, number]));
@@ -2109,10 +2127,15 @@ function buildWorldManifoldForPrim(
   }
 }
 
+export interface PartMeshCache {
+  get(key: string): PackedPartMesh | undefined;
+  set(key: string, value: PackedPartMesh, bytes: number): void;
+}
+
 /**
  * Builds any LLM-authored CustomAssemblySpec (from /api/sketch or /api/cad-author)
- * using centered hybrid primitives, monolithic part-group boolean unions, and real
- * Manifold-3D CSG boolean subtractions/intersections.
+ * using centered hybrid primitives, parametric formulas, repeat patterns, mechanical
+ * library parts, target-scoped boolean ordering, per-part DAG caching, and Manifold-3D CSG.
  */
 export function buildCustomAssembly(
   spec: CustomAssemblySpec,
@@ -2120,17 +2143,19 @@ export function buildCustomAssembly(
   suppressed: Record<string, boolean>,
   quality: BuildQuality,
   manifoldApi?: ManifoldApi | null,
+  partCache?: PartMeshCache | null,
 ): { parts: PackedPartMesh[]; instances: PartInstance[]; diagnostics: KernelDiagnostic[] } {
-  const segs = quality === "draft" ? 18 : 32;
+  const segs = quality === "draft" ? 24 : 48;
   const scaleFactor = params.scale ?? 1.0;
   const parts: PackedPartMesh[] = [];
   const instances: PartInstance[] = [];
   const diagnostics: KernelDiagnostic[] = [];
 
+  const expandedPrims = expandCustomSpec(spec, params);
   const addPrims: CustomPrimitiveSpec[] = [];
   const boolPrims: Array<{ prim: CustomPrimitiveSpec; bbox: [number, number, number, number, number, number] }> = [];
 
-  for (const prim of spec.primitives) {
+  for (const prim of expandedPrims) {
     if (prim.operation === "subtract" || prim.operation === "intersect") {
       boolPrims.push({ prim, bbox: estimatePrimWorldBBox(prim, scaleFactor) });
     } else {
@@ -2148,20 +2173,23 @@ export function buildCustomAssembly(
     });
   }
 
-  // Pre-build reusable world-space Manifold tools once per subtract/intersect primitive.
+  // Lazy-built reusable world-space Manifold tools (built only when an uncached group needs them).
   const boolManifolds = new Map<string, { op: "subtract" | "intersect"; manifold: ManifoldObj }>();
-  if (manifoldApi && boolPrims.length > 0) {
-    for (let sIdx = 0; sIdx < boolPrims.length; sIdx++) {
-      const s = boolPrims[sIdx].prim;
-      const m = buildWorldManifoldForPrim(s, scaleFactor, segs, manifoldApi, true);
-      if (m) {
-        boolManifolds.set(`${s.id}:${sIdx}`, {
-          op: s.operation === "intersect" ? "intersect" : "subtract",
-          manifold: m,
-        });
-      }
-    }
-  }
+  const getBoolTool = (sIdx: number): { op: "subtract" | "intersect"; manifold: ManifoldObj } | null => {
+    if (!manifoldApi) return null;
+    const s = boolPrims[sIdx].prim;
+    const key = `${s.id}:${sIdx}`;
+    const existing = boolManifolds.get(key);
+    if (existing) return existing;
+    const m = buildWorldManifoldForPrim(s, scaleFactor, segs, manifoldApi, true);
+    if (!m) return null;
+    const entry = {
+      op: (s.operation === "intersect" ? "intersect" : "subtract") as "subtract" | "intersect",
+      manifold: m,
+    };
+    boolManifolds.set(key, entry);
+    return entry;
+  };
 
   try {
     for (let i = 0; i < groups.length; i++) {
@@ -2174,7 +2202,7 @@ export function buildCustomAssembly(
       const wz = isSingle ? primary.position[2] * scaleFactor : (gMinZ + gMaxZ) * 0.5;
       const [rx, ry, rz] = isSingle ? (primary.rotationDeg ?? [0, 0, 0]) : [0, 0, 0];
 
-      const matchingBoolKeys: string[] = [];
+      const matchingBoolIndices: number[] = [];
       for (let sIdx = 0; sIdx < boolPrims.length; sIdx++) {
         const sub = boolPrims[sIdx];
         const explicitTargets = sub.prim.targetIds;
@@ -2187,9 +2215,62 @@ export function buildCustomAssembly(
                   (group.partGroup && t.trim().toLowerCase() === group.partGroup.trim().toLowerCase()),
               )
             : bboxesOverlap(group.bbox, sub.bbox);
-        if (targeted) {
-          const key = `${sub.prim.id}:${sIdx}`;
-          if (boolManifolds.has(key)) matchingBoolKeys.push(key);
+        if (targeted) matchingBoolIndices.push(sIdx);
+      }
+
+      const needsManifold = (!isSingle || matchingBoolIndices.length > 0) && Boolean(manifoldApi);
+      const cacheKey = partCache
+        ? `cpart:${fnv1a32(
+            JSON.stringify({
+              id: group.groupId,
+              prims: group.primitives,
+              bools: matchingBoolIndices.map((idx) => boolPrims[idx].prim),
+              scaleFactor,
+              segs,
+              needsManifold,
+            }),
+          )}`
+        : null;
+
+      const cachedPart = cacheKey && partCache ? partCache.get(cacheKey) : undefined;
+      if (cachedPart) {
+        parts.push(cachedPart);
+        const radialAngle = (i / Math.max(1, groups.length)) * Math.PI * 2;
+        instances.push({
+          bodyId: group.groupId,
+          partId: group.groupId,
+          name: group.name,
+          matrix16:
+            cachedPart.engineUsed === "manifold" || !isSingle
+              ? makeMatrix16(wx, wy, wz, 0, 0, 0)
+              : makeMatrix16(wx, wy, wz, rx, ry, rz),
+          colorHex: group.colorHex || "#c4694b",
+          material: group.material ?? "pla",
+          materialLabel: `${(group.material ?? "pla").toUpperCase()}`,
+          explodeDir: [Math.cos(radialAngle) * 35, Math.sin(radialAngle) * 35, 18 * (i % 3)],
+        });
+        continue;
+      }
+
+      // Split boolean tools: primitive-scoped cuts (e.g. `targetIds: ["outer_shell"]`) MUST run
+      // on their specific primitive BEFORE unioning the rest of the group (so internal standoffs
+      // inside an enclosure cavity are never wiped out!).
+      const primScopedBools = new Map<string, number[]>();
+      const groupScopedBools: number[] = [];
+      for (const sIdx of matchingBoolIndices) {
+        const subPrim = boolPrims[sIdx].prim;
+        if (isPrimitiveScopedBoolean(subPrim, group)) {
+          for (const targetId of subPrim.targetIds ?? []) {
+            if (!group.primitiveIds.has(targetId)) continue;
+            let list = primScopedBools.get(targetId);
+            if (!list) {
+              list = [];
+              primScopedBools.set(targetId, list);
+            }
+            list.push(sIdx);
+          }
+        } else {
+          groupScopedBools.push(sIdx);
         }
       }
 
@@ -2197,14 +2278,31 @@ export function buildCustomAssembly(
       let bakedRotationIntoMesh = false;
       let engineUsed: PackedPartMesh["engineUsed"] = "hybrid-procedural";
 
-      // Use Manifold-3D whenever we are fusing multiple primitives into one monolithic solid
-      // OR applying subtract/intersect cutouts.
-      if ((!isSingle || matchingBoolKeys.length > 0) && manifoldApi) {
+      if (needsManifold && manifoldApi) {
         let currentSolid: ManifoldObj | null = null;
         try {
           for (const prim of group.primitives) {
-            const partSolid = buildWorldManifoldForPrim(prim, scaleFactor, segs, manifoldApi, false);
+            let partSolid = buildWorldManifoldForPrim(prim, scaleFactor, segs, manifoldApi, false);
             if (!partSolid) continue;
+
+            // Apply primitive-scoped cutouts BEFORE unioning into the monolithic group
+            const localCutIndices = primScopedBools.get(prim.id) ?? [];
+            for (const sIdx of localCutIndices) {
+              const tool = getBoolTool(sIdx);
+              if (!tool) continue;
+              const next: ManifoldObj =
+                tool.op === "intersect"
+                  ? partSolid.intersect(tool.manifold)
+                  : partSolid.subtract(tool.manifold);
+              partSolid.delete();
+              partSolid = next;
+              if (partSolid.isEmpty?.()) break;
+            }
+            if (partSolid.isEmpty?.()) {
+              partSolid.delete();
+              continue;
+            }
+
             if (!currentSolid) {
               currentSolid = partSolid;
             } else {
@@ -2216,8 +2314,8 @@ export function buildCustomAssembly(
           }
 
           if (currentSolid) {
-            for (const key of matchingBoolKeys) {
-              const tool = boolManifolds.get(key);
+            for (const sIdx of groupScopedBools) {
+              const tool = getBoolTool(sIdx);
               if (!tool) continue;
               const next: ManifoldObj =
                 tool.op === "intersect"
@@ -2229,7 +2327,6 @@ export function buildCustomAssembly(
             }
             if (!currentSolid.isEmpty?.() && (currentSolid.numTri?.() ?? 1) > 0) {
               const worldRaw = manifoldToRaw(currentSolid);
-              // Recenter into the group's local origin `(wx, wy, wz)` so explode & bbox stay clean.
               raw = transformRaw(worldRaw, -wx, -wy, -wz);
               bakedRotationIntoMesh = true;
               engineUsed = "manifold";
@@ -2305,6 +2402,44 @@ export function buildCustomAssembly(
         { walls: 3, infill: 25, layerHeightMm: 0.2, supports: false },
         engineUsed,
       );
+
+      // Attach real feature list reflecting the actual primitives & cuts in this custom part
+      built.part.features = [
+        ...group.primitives.map((p, idx) => ({
+          id: `${group.groupId}:add:${p.id}`,
+          index: idx + 1,
+          name: p.name,
+          op: (p.kind === "revolve_profile" || p.kind === "cylinder" || p.kind === "cone"
+            ? "Revolve"
+            : p.kind === "spur_gear"
+              ? "Pattern"
+              : "Extrude") as PackedPartMesh["features"][number]["op"],
+          suppressed: false,
+          summary: `${p.size[0].toFixed(0)} × ${p.size[1].toFixed(0)} × ${p.size[2].toFixed(0)} mm`,
+        })),
+        ...matchingBoolIndices.map((sIdx, idx) => {
+          const bp = boolPrims[sIdx].prim;
+          return {
+            id: `${group.groupId}:bool:${bp.id}:${sIdx}`,
+            index: group.primitives.length + idx + 1,
+            name: bp.name,
+            op: (bp.kind === "cylinder" ? "Hole" : "Cut") as PackedPartMesh["features"][number]["op"],
+            suppressed: false,
+            summary: `${bp.operation === "intersect" ? "Intersect" : "Cut"} ${bp.size[0].toFixed(1)} × ${bp.size[1].toFixed(1)} × ${bp.size[2].toFixed(1)} mm`,
+          };
+        }),
+      ];
+
+      if (cacheKey && partCache) {
+        const approxBytes =
+          built.part.positions.byteLength +
+          built.part.normals.byteLength +
+          built.part.indices.byteLength +
+          built.part.edgeLines.byteLength +
+          4096;
+        partCache.set(cacheKey, built.part, approxBytes);
+      }
+
       parts.push(built.part);
       diagnostics.push(...built.diagnostics);
 

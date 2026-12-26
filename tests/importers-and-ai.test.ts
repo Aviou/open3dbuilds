@@ -11,7 +11,9 @@ import {
   probeProviderEndpoint,
   supportsCustomTemperature,
   usesMaxCompletionTokens,
+  validateProviderBaseUrl,
 } from "@/lib/ai/provider-probe";
+import { classifyPromptIntent } from "@/lib/vision/refinement-loop";
 import { buildCustomBuildPlan } from "@/lib/kernel/custom-metadata";
 import type { PackedPartMesh } from "@/workers/protocol";
 
@@ -197,5 +199,21 @@ describe("AI Image Payloads, Error Sanitization & Custom Metadata", () => {
     );
     assert.equal(respRes.ok, true);
     assert.ok(seenUrls[seenUrls.length - 1].endsWith("/responses"));
+  });
+
+  it("blocks SSRF private/metadata URLs and keeps follow-up critiques in edit mode", () => {
+    assert.ok(validateProviderBaseUrl("http://169.254.169.254/latest/meta-data", false));
+    assert.ok(validateProviderBaseUrl("https://10.0.0.5/v1", true));
+    assert.ok(validateProviderBaseUrl("https://127.0.0.1:8000/v1", true));
+    assert.ok(validateProviderBaseUrl("http://api.openai.com/v1", true));
+    assert.equal(validateProviderBaseUrl("https://api.openai.com/v1", true), null);
+    assert.equal(validateProviderBaseUrl("http://localhost:11434/v1", false), null);
+
+    // Natural user feedback on an open model MUST edit rather than wipe the model
+    assert.equal(classifyPromptIntent("The lid is too loose", true), "edit");
+    assert.equal(classifyPromptIntent("The hook should hold two headphones", true), "edit");
+    assert.equal(classifyPromptIntent("Add 4 mounting holes to the bracket", true), "edit");
+    assert.equal(classifyPromptIntent("Start over and create a new desk lamp", true), "new");
+    assert.equal(classifyPromptIntent("Build a pen cup", false), "new");
   });
 });

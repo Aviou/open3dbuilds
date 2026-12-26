@@ -204,7 +204,8 @@ export function AdaptiveQualityGovernor({ enabled = true }: { enabled?: boolean 
       applyTier(tierRef.current);
       settleFramesRef.current = 8;
       idleFramesRef.current = 0;
-    } else if (!interacting && ema < 15 && tier > 0) {
+    } else if (!interacting && ema <= 19.2 && tier > 0) {
+      // Standard 60 Hz displays run at ~16.67 ms/frame, so allow smooth recovery at >= 52 FPS.
       idleFramesRef.current++;
       if (idleFramesRef.current >= IDLE_FRAMES_TO_RESTORE) {
         tierRef.current = tier - 1;

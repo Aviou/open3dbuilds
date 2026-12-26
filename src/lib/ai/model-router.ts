@@ -10,7 +10,7 @@ import { createOpenAI } from "@ai-sdk/openai";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import type { LanguageModel } from "ai";
 import type { AgentRole, ProviderProtocol } from "./byok";
-import { isResponsesOnlyModel } from "./provider-probe";
+import { isResponsesOnlyModel, validateProviderBaseUrl } from "./provider-probe";
 
 export type { AgentRole, ProviderProtocol };
 
@@ -48,6 +48,14 @@ function createLanguageModelForProvider(
   // Local runtimes (Ollama, LM Studio, vLLM) accept any bearer token; the SDK still wants one.
   const effectiveKey = apiKey.trim() || "local-key";
   const cleanUrl = baseUrl.trim().replace(/\/+$/, "");
+
+  // Enforce SSRF guard on ALL AI routes, not just /api/providers/test.
+  if (cleanUrl) {
+    const ssrfErr = validateProviderBaseUrl(cleanUrl, process.env.NODE_ENV === "production");
+    if (ssrfErr) {
+      throw new Error(`Blocked provider base URL: ${ssrfErr}`);
+    }
+  }
 
   if (protocol === "anthropic") {
     const isDefault = !cleanUrl || cleanUrl === DEFAULT_BASE_URL.anthropic;

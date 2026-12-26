@@ -3,7 +3,7 @@
 // OpenCASCADE analytic B-Rep STEP exporter (export-step-brep.ts) so preview solids,
 // 3MF print-bed parts, and exported STEP bodies always match 1:1.
 
-import type { CustomPrimitiveSpec, MaterialKind } from "@/workers/protocol";
+import type { CustomAssemblySpec, CustomPrimitiveSpec, MaterialKind } from "@/workers/protocol";
 
 const NON_PRINTABLE_MATERIALS = new Set<MaterialKind>([
   "aluminum",
@@ -371,4 +371,297 @@ export function classifyRevolveProfile(
   // Case 4: Monotonic open silhouette (solid knob, boss, tapered cylinder)
   const clamped = pts.map(([r, z]): [number, number] => [Math.max(0.05, r), z]);
   return { mode: "open_solid", points: clamped };
+}
+
+/**
+ * Zero-eval recursive-descent arithmetic evaluator for parametric CAD expressions
+ * (`+`, `-`, `*`, `/`, unary `-`, parentheses, numeric literals, and `spec.params` variables).
+ * Returns `fallback` on any syntax error, division by zero, or unknown identifier.
+ */
+export function evalParamExpr(expr: string, vars: Record<string, number>, fallback: number): number {
+  const src = expr.trim();
+  if (!src) return fallback;
+  let pos = 0;
+
+  const skipWs = () => {
+    while (pos < src.length && /\s/.test(src[pos])) pos++;
+  };
+
+  const parseAddSub = (): number => {
+    let left = parseMulDiv();
+    while (true) {
+      skipWs();
+      if (src[pos] === "+") {
+        pos++;
+        left += parseMulDiv();
+      } else if (src[pos] === "-") {
+        pos++;
+        left -= parseMulDiv();
+      } else {
+        break;
+      }
+    }
+    return left;
+  };
+
+  const parseMulDiv = (): number => {
+    let left = parseUnary();
+    while (true) {
+      skipWs();
+      if (src[pos] === "*") {
+        pos++;
+        left *= parseUnary();
+      } else if (src[pos] === "/") {
+        pos++;
+        const right = parseUnary();
+        if (Math.abs(right) < 1e-9) return NaN;
+        left /= right;
+      } else {
+        break;
+      }
+    }
+    return left;
+  };
+
+  const parseUnary = (): number => {
+    skipWs();
+    if (src[pos] === "+") {
+      pos++;
+      return parseUnary();
+    }
+    if (src[pos] === "-") {
+      pos++;
+      return -parseUnary();
+    }
+    return parsePrimary();
+  };
+
+  const parsePrimary = (): number => {
+    skipWs();
+    if (src[pos] === "(") {
+      pos++;
+      const v = parseAddSub();
+      skipWs();
+      if (src[pos] !== ")") return NaN;
+      pos++;
+      return v;
+    }
+    const numMatch = /^[0-9]+(?:\.[0-9]+)?/.exec(src.slice(pos));
+    if (numMatch) {
+      pos += numMatch[0].length;
+      return Number(numMatch[0]);
+    }
+    const idMatch = /^[a-zA-Z_][a-zA-Z0-9_]*/.exec(src.slice(pos));
+    if (idMatch) {
+      pos += idMatch[0].length;
+      const name = idMatch[0];
+      if (Object.prototype.hasOwnProperty.call(vars, name)) {
+        return vars[name];
+      }
+      return NaN;
+    }
+    return NaN;
+  };
+
+  const result = parseAddSub();
+  skipWs();
+  if (pos !== src.length || !Number.isFinite(result)) return fallback;
+  return result;
+}
+
+/**
+ * Resolves `sizeExpr`/`positionExpr`, expands `repeat` linear/polar patterns, and lowers
+ * built-in mechanical library kinds (`bolt_pattern`, `vent_grille`, `pcb_standoff`) into
+ * concrete primitives so Manifold preview and OpenCASCADE analytic STEP stay 100% identical.
+ */
+export function expandCustomSpec(
+  spec: CustomAssemblySpec,
+  liveParams: Record<string, number>,
+): CustomPrimitiveSpec[] {
+  const vars: Record<string, number> = {};
+  for (const def of spec.params ?? []) {
+    vars[def.key] = def.value;
+  }
+  for (const [k, v] of Object.entries(liveParams)) {
+    if (typeof v === "number" && Number.isFinite(v)) vars[k] = v;
+  }
+
+  const expanded: CustomPrimitiveSpec[] = [];
+
+  for (const rawPrim of spec.primitives) {
+    const resolvedSize: [number, number, number] = [
+      rawPrim.sizeExpr ? evalParamExpr(rawPrim.sizeExpr[0], vars, rawPrim.size[0]) : rawPrim.size[0],
+      rawPrim.sizeExpr ? evalParamExpr(rawPrim.sizeExpr[1], vars, rawPrim.size[1]) : rawPrim.size[1],
+      rawPrim.sizeExpr ? evalParamExpr(rawPrim.sizeExpr[2], vars, rawPrim.size[2]) : rawPrim.size[2],
+    ];
+    const resolvedPos: [number, number, number] = [
+      rawPrim.positionExpr ? evalParamExpr(rawPrim.positionExpr[0], vars, rawPrim.position[0]) : rawPrim.position[0],
+      rawPrim.positionExpr ? evalParamExpr(rawPrim.positionExpr[1], vars, rawPrim.position[1]) : rawPrim.position[1],
+      rawPrim.positionExpr ? evalParamExpr(rawPrim.positionExpr[2], vars, rawPrim.position[2]) : rawPrim.position[2],
+    ];
+
+    const basePrim: CustomPrimitiveSpec = {
+      ...rawPrim,
+      size: resolvedSize,
+      position: resolvedPos,
+    };
+
+    const repeatCount = Math.max(1, Math.min(36, Math.round(rawPrim.repeat?.count ?? 1)));
+    const offset = rawPrim.repeat?.offsetMm ?? [0, 0, 0];
+    const stepDeg = rawPrim.repeat?.angleDeg ?? 0;
+
+    for (let k = 0; k < repeatCount; k++) {
+      const angRad = ((stepDeg * k) * Math.PI) / 180;
+      const cosA = Math.cos(angRad);
+      const sinA = Math.sin(angRad);
+      const bx = basePrim.position[0] + offset[0] * k;
+      const by = basePrim.position[1] + offset[1] * k;
+      const bz = basePrim.position[2] + offset[2] * k;
+      const px = stepDeg !== 0 ? bx * cosA - by * sinA : bx;
+      const py = stepDeg !== 0 ? bx * sinA + by * cosA : by;
+      const pz = bz;
+      const rot: [number, number, number] = [
+        basePrim.rotationDeg?.[0] ?? 0,
+        basePrim.rotationDeg?.[1] ?? 0,
+        (basePrim.rotationDeg?.[2] ?? 0) + stepDeg * k,
+      ];
+      const suffix = repeatCount > 1 ? `__r${k}` : "";
+      const inst: CustomPrimitiveSpec = {
+        ...basePrim,
+        id: `${basePrim.id}${suffix}`,
+        name: repeatCount > 1 ? `${basePrim.name} #${k + 1}` : basePrim.name,
+        position: [px, py, pz],
+        rotationDeg: rot,
+        repeat: undefined,
+      };
+
+      // Lower built-in mechanical library primitives
+      if (inst.kind === "bolt_pattern") {
+        const holeDia = Math.max(1, inst.holeDiameter ?? 4);
+        const holeCount = Math.max(2, Math.min(24, Math.round(inst.holeCount ?? 4)));
+        const mode = inst.patternMode ?? "rect";
+        const spanX = Math.max(2, inst.size[0]);
+        const spanY = Math.max(2, inst.size[1]);
+        const hZ = Math.max(2, inst.size[2]);
+        const localPts: Array<[number, number]> = [];
+        if (mode === "circle") {
+          const rad = spanX * 0.5;
+          for (let h = 0; h < holeCount; h++) {
+            const a = (h / holeCount) * Math.PI * 2;
+            localPts.push([Math.cos(a) * rad, Math.sin(a) * rad]);
+          }
+        } else {
+          // Rectangular 4-corner or 2-row pattern
+          const cols = Math.max(2, Math.ceil(holeCount / 2));
+          const rows = holeCount <= 2 ? 1 : 2;
+          for (let r = 0; r < rows; r++) {
+            const ly = rows === 1 ? 0 : (r === 0 ? -spanY * 0.5 : spanY * 0.5);
+            for (let c = 0; c < cols; c++) {
+              if (localPts.length >= holeCount) break;
+              const lx = cols === 1 ? 0 : -spanX * 0.5 + (spanX * c) / (cols - 1);
+              localPts.push([lx, ly]);
+            }
+          }
+        }
+        const m = makeTransformMatrix16(px, py, pz, rot[0], rot[1], rot[2]);
+        localPts.forEach(([lx, ly], hi) => {
+          const wx = m[0] * lx + m[4] * ly + m[12];
+          const wy = m[1] * lx + m[5] * ly + m[13];
+          const wz = m[2] * lx + m[6] * ly + m[14];
+          expanded.push({
+            ...inst,
+            id: `${inst.id}_h${hi}`,
+            name: `${inst.name} Hole ${hi + 1}`,
+            kind: "cylinder",
+            operation: inst.operation ?? "subtract",
+            position: [wx, wy, wz],
+            size: [holeDia, holeDia, hZ],
+          });
+        });
+        continue;
+      }
+
+      if (inst.kind === "vent_grille") {
+        const slots = Math.max(2, Math.min(24, Math.round(inst.slotCount ?? 6)));
+        const spanX = Math.max(6, inst.size[0]);
+        const spanY = Math.max(6, inst.size[1]);
+        const depthZ = Math.max(2, inst.size[2]);
+        const alongX = spanX >= spanY;
+        const majorSpan = alongX ? spanX : spanY;
+        const minorSpan = alongX ? spanY : spanX;
+        const slotW = Math.max(1.2, Math.min(inst.slotWidth ?? (majorSpan / (slots * 2)), majorSpan / (slots + 0.5)));
+        const pitch = slots > 1 ? (majorSpan - slotW) / (slots - 1) : 0;
+        const m = makeTransformMatrix16(px, py, pz, rot[0], rot[1], rot[2]);
+        for (let si = 0; si < slots; si++) {
+          const offsetMajor = slots === 1 ? 0 : -majorSpan * 0.5 + slotW * 0.5 + si * pitch;
+          const lx = alongX ? offsetMajor : 0;
+          const ly = alongX ? 0 : offsetMajor;
+          const wx = m[0] * lx + m[4] * ly + m[12];
+          const wy = m[1] * lx + m[5] * ly + m[13];
+          const wz = m[2] * lx + m[6] * ly + m[14];
+          expanded.push({
+            ...inst,
+            id: `${inst.id}_s${si}`,
+            name: `${inst.name} Slot ${si + 1}`,
+            kind: "box",
+            operation: inst.operation ?? "subtract",
+            position: [wx, wy, wz],
+            size: alongX ? [slotW, minorSpan, depthZ] : [minorSpan, slotW, depthZ],
+          });
+        }
+        continue;
+      }
+
+      if (inst.kind === "pcb_standoff") {
+        const outerDia = Math.max(3, inst.size[0] || 6);
+        const boreDia = Math.max(1.2, Math.min(outerDia - 1.4, inst.boreDiameter ?? (inst.size[1] || 2.8)));
+        const height = Math.max(2, inst.size[2] || 5);
+        const bossId = inst.id;
+        expanded.push({
+          ...inst,
+          id: bossId,
+          kind: "cylinder",
+          operation: "add",
+          size: [outerDia, outerDia, height],
+        });
+        expanded.push({
+          id: `${bossId}__bore`,
+          name: `${inst.name} Bore`,
+          kind: "cylinder",
+          operation: "subtract",
+          targetIds: [bossId],
+          position: [px, py, pz],
+          rotationDeg: rot,
+          size: [boreDia, boreDia, height + 2.4],
+          colorHex: "#000000",
+        });
+        continue;
+      }
+
+      expanded.push(inst);
+    }
+  }
+
+  return expanded;
+}
+
+/**
+ * Determines whether a boolean primitive is scoped to a strict subset of individual additive
+ * primitives inside `group` (e.g. `targetIds: ["outer_shell"]` on an enclosure that also has
+ * internal standoffs in the same `partGroup`). Primitive-scoped cuts MUST execute BEFORE
+ * unioning the group so internal standoffs inside the hollowed cavity are NEVER wiped out!
+ */
+export function isPrimitiveScopedBoolean(
+  boolPrim: CustomPrimitiveSpec,
+  group: GroupedAdditivePart,
+): boolean {
+  const targets = boolPrim.targetIds;
+  if (!targets || targets.length === 0 || group.primitives.length <= 1) return false;
+  const gLower = group.partGroup?.trim().toLowerCase();
+  const targetsWholeGroup = targets.some(
+    (t) => t === group.groupId || (gLower && t.trim().toLowerCase() === gLower),
+  );
+  if (targetsWholeGroup) return false;
+  const matchedPrims = group.primitives.filter((p) => targets.includes(p.id));
+  return matchedPrims.length > 0 && matchedPrims.length < group.primitives.length;
 }

@@ -167,7 +167,8 @@ export function processNormalsAndCrispEdges(
 
       let matched: SplitSlot | null = null;
       for (const slot of bucket) {
-        if (hasFaceGroups && slot.faceId !== fId) continue;
+        // Smooth normals purely by dihedral crease angle (ignoring synthetic planar face-group IDs
+        // so cylindrical, spherical, and revolved surfaces shade smoothly without faceting).
         const slen = Math.hypot(slot.nx, slot.ny, slot.nz) || 1;
         const dot = (slot.nx * tnx + slot.ny * tny + slot.nz * tnz) / slen;
         if (dot >= cosCrease) {

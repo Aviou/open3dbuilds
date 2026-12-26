@@ -110,6 +110,7 @@ export default function WorkbenchShell() {
 
   // Debounced reactive Hybrid CAD Kernel build whenever assembly, params, or feature suppressions change
   const buildSeqRef = useRef(0);
+  const lastBuiltSigRef = useRef<string | null>(null);
   useEffect(() => {
     // The prompt-first Home Screen deliberately loads no model, so the kernel, the WASM
     // engines and the overlap worker all stay idle until the workbench is on screen.
@@ -123,6 +124,19 @@ export default function WorkbenchShell() {
     // An empty custom build (while waiting for AI generation or after a failed prompt) must
     // stay empty rather than asking the kernel to build a fallback showcase model.
     if (assemblyId === "custom" && !customSpec) {
+      setIsBuilding(false);
+      return;
+    }
+    const buildSig = JSON.stringify({ assemblyId, params, suppressedFeatures, customSpec });
+    // If the refinement loop already built & committed this exact signature, skip the duplicate build
+    const prebuiltSig = (window as unknown as { __o3dPrebuiltSig?: string }).__o3dPrebuiltSig;
+    if (prebuiltSig && prebuiltSig === buildSig && useWorkbenchStore.getState().parts.length > 0) {
+      (window as unknown as { __o3dPrebuiltSig?: string }).__o3dPrebuiltSig = undefined;
+      lastBuiltSigRef.current = buildSig;
+      setIsBuilding(false);
+      return;
+    }
+    if (lastBuiltSigRef.current === buildSig && useWorkbenchStore.getState().parts.length > 0) {
       setIsBuilding(false);
       return;
     }
@@ -140,6 +154,7 @@ export default function WorkbenchShell() {
         })
         .then((res) => {
           if (seq !== buildSeqRef.current) return;
+          lastBuiltSigRef.current = buildSig;
           setBuildResult(res);
 
           // Kick off background skewed 120×120 overlap worker verification

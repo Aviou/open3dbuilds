@@ -246,6 +246,15 @@ export type KernelWorkerRequest =
   | StepImportRequest
   | StepExportRequest;
 
+export interface CustomPrimitiveRepeat {
+  /** Number of copies (including the original), clamped to 1..36. */
+  count: number;
+  /** Linear translation step `[dx, dy, dz]` in mm per copy. */
+  offsetMm?: [number, number, number];
+  /** Radial Z-axis rotation step in degrees per copy (rotates position around Z=0 axis & primitive yaw). */
+  angleDeg?: number;
+}
+
 export interface CustomPrimitiveSpec {
   id: string;
   name: string;
@@ -259,7 +268,11 @@ export interface CustomPrimitiveSpec {
     | "cone"
     | "sdf_gyroid"
     | "extrude_polygon"
-    | "revolve_profile";
+    | "revolve_profile"
+    | "spur_gear"
+    | "pcb_standoff"
+    | "vent_grille"
+    | "bolt_pattern";
   operation?: "add" | "subtract" | "intersect";
   /** Optional shared group id for "add" primitives that belong to one monolithic 3D-printed body. */
   partGroup?: string;
@@ -267,13 +280,30 @@ export interface CustomPrimitiveSpec {
   targetIds?: string[];
   /** 3D geometric CENTER [cx, cy, cz] in mm (Z-up). */
   position: [number, number, number];
+  /** Optional arithmetic expressions referencing `spec.params` keys (e.g. `["0", "0", "height / 2"]`). */
+  positionExpr?: [string, string, string];
   rotationDeg?: [number, number, number];
   /** Full exterior dimensions [widthX, depthY, heightZ] in mm. */
   size: [number, number, number];
+  /** Optional arithmetic expressions referencing `spec.params` keys (e.g. `["width", "depth", "wallThickness"]`). */
+  sizeExpr?: [string, string, string];
   /** 2D coordinates for `extrude_polygon` (`[x, y]` closed outline) or `revolve_profile` (`[radius, z]` profile). */
   profile2d?: Array<[number, number]>;
   /** Optional 2D inner hole polygons for `extrude_polygon`. */
   holes2d?: Array<Array<[number, number]>>;
+  /** Linear or polar pattern repetition for ribs, fins, standoffs, or hole arrays. */
+  repeat?: CustomPrimitiveRepeat;
+  /** Mechanical library options: spur_gear (teeth, moduleMm, boreDiameter, backlashMm). */
+  teeth?: number;
+  moduleMm?: number;
+  boreDiameter?: number;
+  backlashMm?: number;
+  /** Mechanical library options: vent_grille (slotCount, slotWidth) & bolt_pattern (holeCount, holeDiameter, patternMode). */
+  slotCount?: number;
+  slotWidth?: number;
+  holeCount?: number;
+  holeDiameter?: number;
+  patternMode?: "rect" | "circle";
   bevel?: number;
   colorHex: string;
   material?: MaterialKind;

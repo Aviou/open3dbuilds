@@ -26,6 +26,7 @@ import {
 import { useWorkbenchStore, type ChatMessage } from "@/stores/useWorkbenchStore";
 import { pinPillLabel } from "@/lib/ai/pin-context";
 import { submitAiAction } from "@/lib/ai/pending-action";
+import { abortActiveRefinementLoop } from "@/lib/vision/refinement-loop";
 import { IsoLogoMark } from "./IsoLogoMark";
 
 function renderFormattedText(text: string): React.ReactNode {
@@ -646,9 +647,10 @@ export function ChatSidebar() {
           {chatBusy ? (
             <button
               type="button"
-              onClick={() => setChatBusy(false, null)}
+              data-testid="chat-stop-btn"
+              onClick={() => abortActiveRefinementLoop()}
               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#0b0b0b] text-white hover:bg-[#2a2a2a]"
-              title="Stop"
+              title="Stop generation"
             >
               <Square className="h-3 w-3 fill-current" />
             </button>

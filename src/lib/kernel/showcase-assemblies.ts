@@ -1198,6 +1198,21 @@ export function getShowcaseFeatures(assemblyId: string, partId: string, params: 
     ];
   }
 
+  // Desk Figurine features (ONLY for the desk-figurine showcase — custom/imported builds
+  // must NEVER fall through into fake "Articulated Limb / Socket Tenon" labels!)
+  if (assemblyId !== "desk-figurine") {
+    return [
+      {
+        id: `${partId}:body`,
+        index: 1,
+        name: "Parametric Solid",
+        op: "Extrude",
+        suppressed: false,
+        summary: `Scale ${(params.scale ?? 1).toFixed(2)}×`,
+      },
+    ];
+  }
+
   // Desk Figurine features
   if (partId === "pedestal") {
     return [

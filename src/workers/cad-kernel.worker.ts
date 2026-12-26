@@ -159,7 +159,7 @@ function runAssembly(
   quality: KernelBuildRequest["quality"],
   mApi: ManifoldApi | null,
 ): { parts: PackedPartMesh[]; instances: PartInstance[]; diagnostics: KernelBuildResponse["diagnostics"] } {
-  if (customSpec) return buildCustomAssembly(customSpec, params, suppressedFeatures, quality, mApi);
+  if (customSpec) return buildCustomAssembly(customSpec, params, suppressedFeatures, quality, mApi, dagCache);
   if (assemblyId === "custom") return { parts: [], instances: [], diagnostics: [] };
   if (assemblyId === "desk-figurine") return buildDeskFigurineAssembly(params, suppressedFeatures, quality);
   if (assemblyId === "headphone-clamp") return buildHeadphoneClampAssembly(params, suppressedFeatures, quality);

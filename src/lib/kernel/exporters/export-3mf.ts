@@ -26,6 +26,7 @@ interface PlacedMesh3mf {
   name: string;
   colorHex: string;
   extruderIndex: number; // 1-based for Bambu/Prusa
+  plateIndex: number;
   vertices: number[];
   triangles: number[];
   walls: number;
@@ -58,6 +59,7 @@ export function buildMultiSlicer3mf(
 
   // Prepare deduplicated vertex/triangle geometry per instance flattened to Z = 0, then 2D shelf-row pack on bed
   const placed: PlacedMesh3mf[] = [];
+  let plateIndex = 0;
   let cursorX = 16;
   let cursorY = 16;
   let rowDepth = 0;
@@ -123,12 +125,19 @@ export function buildMultiSlicer3mf(
 
     const w = Math.max(4, maxX - minX);
     const d = Math.max(4, maxY - minY);
-    if (cursorX + w > bedW - 12) {
+    if (cursorX + w > bedW - 12 && cursorX > 16) {
       cursorX = 16;
       cursorY += rowDepth + gap;
       rowDepth = 0;
     }
-    const tx = cursorX - minX;
+    if (cursorY + d > bedD - 12 && (cursorY > 16 || cursorX > 16)) {
+      plateIndex++;
+      cursorX = 16;
+      cursorY = 16;
+      rowDepth = 0;
+    }
+    const plateOffsetX = plateIndex * (bedW + 40);
+    const tx = plateOffsetX + cursorX - minX;
     const ty = cursorY - minY;
     const tz = -minZ;
     cursorX += w + gap;
@@ -139,6 +148,7 @@ export function buildMultiSlicer3mf(
       name: inst.name,
       colorHex: inst.colorHex,
       extruderIndex: extruder,
+      plateIndex,
       vertices,
       triangles,
       walls: part.printSettings.walls,
@@ -244,13 +254,26 @@ ${buildItemsXml}
     )
     .join("\n");
 
+  const plateCount = Math.max(1, ...placed.map((p) => p.plateIndex + 1));
+  const platesXml = Array.from({ length: plateCount }, (_, pi) => {
+    const plateObjs = placed.filter((p) => p.plateIndex === pi);
+    const instancesXml = plateObjs
+      .map(
+        (obj) =>
+          `    <model_instance>\n      <metadata key="object_id" value="${obj.objectId}" />\n      <metadata key="instance_id" value="0" />\n    </model_instance>`,
+      )
+      .join("\n");
+    return `  <plate>
+    <metadata key="plater_id" value="${pi + 1}" />
+    <metadata key="plater_name" value="${escapeXml(options?.printerName ?? "Plate")} #${pi + 1}" />
+${instancesXml}
+  </plate>`;
+  }).join("\n");
+
   const bambuSettingsConfig = `<?xml version="1.0" encoding="UTF-8"?>
 <config>
 ${bambuObjectsXml}
-  <plate>
-    <metadata key="plater_id" value="1" />
-    <metadata key="plater_name" value="${escapeXml(options?.printerName ?? "Plate 1")}" />
-  </plate>
+${platesXml}
 </config>`;
 
   // PrusaSlicer / SuperSlicer Metadata/Slic3r_PE_model.config
