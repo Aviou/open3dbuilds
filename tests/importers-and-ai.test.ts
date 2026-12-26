@@ -14,6 +14,10 @@ import {
   validateProviderBaseUrl,
 } from "@/lib/ai/provider-probe";
 import { classifyPromptIntent } from "@/lib/vision/refinement-loop";
+import {
+  extractCompletePrimitivesFromText,
+  filterCompletePrimitives,
+} from "@/lib/ai/stream-primitives";
 import { buildCustomBuildPlan } from "@/lib/kernel/custom-metadata";
 import type { PackedPartMesh } from "@/workers/protocol";
 
@@ -215,5 +219,28 @@ describe("AI Image Payloads, Error Sanitization & Custom Metadata", () => {
     assert.equal(classifyPromptIntent("Add 4 mounting holes to the bracket", true), "edit");
     assert.equal(classifyPromptIntent("Start over and create a new desk lamp", true), "new");
     assert.equal(classifyPromptIntent("Build a pen cup", false), "new");
+  });
+
+  it("extracts complete streaming primitives incrementally while ignoring incomplete trailing chunks", () => {
+    const partialStream = [
+      "```json",
+      '{"summary":"Working...","customAssembly":{"title":"Mounting \\"Pro\\" Bracket","primitives":[',
+      '{"id":"base","name":"Base Plate","kind":"box","operation":"add","size":[60,40,5],"position":[0,0,2.5],"colorHex":"#c4694b"},',
+      '{"id":"hole1","name":"Mount Hole","kind":"cylinder","operation":"subtract","size":[5,5,10],"position":[20,10,2.5],"colorHex":"#222222"},',
+      '{"id":"rib","name":"Side Rib","kind":"box","size":[4,30', // truncated mid-stream!
+    ].join("\n");
+
+    const extracted = extractCompletePrimitivesFromText(partialStream);
+    assert.equal(extracted.title, 'Mounting "Pro" Bracket');
+    assert.equal(extracted.primitives.length, 2);
+    assert.equal(extracted.primitives[0].id, "base");
+    assert.equal(extracted.primitives[1].operation, "subtract");
+
+    const filtered = filterCompletePrimitives([
+      { id: "ok1", name: "Hub", kind: "cylinder", size: [20, 20, 20], position: [0, 0, 10], colorHex: "#cccccc" },
+      { id: "partial", name: "Incomplete" }, // missing kind/position/size/colorHex -> filtered out
+    ]);
+    assert.equal(filtered.length, 1);
+    assert.equal(filtered[0].id, "ok1");
   });
 });

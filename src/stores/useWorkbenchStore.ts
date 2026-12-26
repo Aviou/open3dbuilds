@@ -326,7 +326,7 @@ export interface WorkbenchState {
     totalMassGrams: number;
     diagnostics: KernelDiagnostic[];
     featureSteps?: FeatureStep[];
-  }, commitVersionTitle?: string, commitReason?: string) => void;
+  }, commitVersionTitle?: string, commitReason?: string, opts?: { skipVersionCommit?: boolean }) => void;
   setIsBuilding: (b: boolean) => void;
 
   setParam: (key: string, value: number) => void;
@@ -908,7 +908,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     });
   },
 
-  setBuildResult: (res, commitVersionTitle, commitReason) =>
+  setBuildResult: (res, commitVersionTitle, commitReason, opts) =>
     set((state) => {
       // Never blank out an already-rendered valid model when a rebuild fails with a kernel error.
       const hasFatalError = res.diagnostics.some((d) => d.severity === "error");
@@ -927,7 +927,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       let activeVersion = state.activeVersion;
 
       // Record initial v1 automatically or explicit new version on user commit
-      if (versions.length === 0 && res.parts.length > 0) {
+      if (!opts?.skipVersionCommit && versions.length === 0 && res.parts.length > 0) {
         const snap = createSnapshotFromBuild(
           1,
           "Initial parametric build",
@@ -942,7 +942,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         );
         versions = [snap];
         activeVersion = 1;
-      } else if (commitVersionTitle && res.parts.length > 0) {
+      } else if (!opts?.skipVersionCommit && commitVersionTitle && res.parts.length > 0) {
         const nextNum = (versions[versions.length - 1]?.version ?? 0) + 1;
         const snap = createSnapshotFromBuild(
           nextNum,

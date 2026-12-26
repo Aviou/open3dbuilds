@@ -487,6 +487,85 @@ function InterferenceVolumes() {
   );
 }
 
+function blendHexColor(baseHex: string, tintHex: string, ratio: number): string {
+  const c1 = new THREE.Color(baseHex);
+  const c2 = new THREE.Color(tintHex);
+  c1.lerp(c2, ratio);
+  return `#${c1.getHexString()}`;
+}
+
+/**
+ * Triggers an immediate on-demand frame render whenever reactive Editor/Stress visual state
+ * changes while `<Canvas frameloop="demand">` is paused at 0 GPU draw calls.
+ */
+function DemandRenderDriver() {
+  const invalidate = useThree((s) => s.invalidate);
+  const mode = useWorkbenchStore((s) => s.mode);
+  const parts = useWorkbenchStore((s) => s.parts);
+  const instances = useWorkbenchStore((s) => s.instances);
+  const overallBbox = useWorkbenchStore((s) => s.overallBbox);
+  const hiddenBodies = useWorkbenchStore((s) => s.hiddenBodies);
+  const selectedBodyId = useWorkbenchStore((s) => s.selectedBodyId);
+  const hoveredBodyId = useWorkbenchStore((s) => s.hoveredBodyId);
+  const renderStyle = useWorkbenchStore((s) => s.renderStyle);
+  const fdmLayersEnabled = useWorkbenchStore((s) => s.fdmLayersEnabled);
+  const showEdges = useWorkbenchStore((s) => s.showEdges);
+  const xrayEnabled = useWorkbenchStore((s) => s.xrayEnabled);
+  const explodeAmount = useWorkbenchStore((s) => s.explodeAmount);
+  const sectionEnabled = useWorkbenchStore((s) => s.sectionEnabled);
+  const sectionAxis = useWorkbenchStore((s) => s.sectionAxis);
+  const sectionOffsetMm = useWorkbenchStore((s) => s.sectionOffsetMm);
+  const sectionFlip = useWorkbenchStore((s) => s.sectionFlip);
+  const showFloorGrid = useWorkbenchStore((s) => s.showFloorGrid);
+  const showReferenceParts = useWorkbenchStore((s) => s.showReferenceParts);
+  const timelineStep = useWorkbenchStore((s) => s.timelineStep);
+  const measurePoints = useWorkbenchStore((s) => s.measurePoints);
+  const pinNotes = useWorkbenchStore((s) => s.pinNotes);
+  const activeTool = useWorkbenchStore((s) => s.activeTool);
+  const sketchTool = useWorkbenchStore((s) => s.sketchTool);
+  const stressLoadScale = useWorkbenchStore((s) => s.stressLoadScale);
+  const stressExaggeration = useWorkbenchStore((s) => s.stressExaggeration);
+  const stressAnimate = useWorkbenchStore((s) => s.stressAnimate);
+  const overlapHits = useWorkbenchStore((s) => s.overlapHits);
+  const showInterferenceOverlay = useWorkbenchStore((s) => s.showInterferenceOverlay);
+
+  useEffect(() => {
+    invalidate();
+  }, [
+    invalidate,
+    mode,
+    parts,
+    instances,
+    overallBbox,
+    hiddenBodies,
+    selectedBodyId,
+    hoveredBodyId,
+    renderStyle,
+    fdmLayersEnabled,
+    showEdges,
+    xrayEnabled,
+    explodeAmount,
+    sectionEnabled,
+    sectionAxis,
+    sectionOffsetMm,
+    sectionFlip,
+    showFloorGrid,
+    showReferenceParts,
+    timelineStep,
+    measurePoints,
+    pinNotes,
+    activeTool,
+    sketchTool,
+    stressLoadScale,
+    stressExaggeration,
+    stressAnimate,
+    overlapHits,
+    showInterferenceOverlay,
+  ]);
+
+  return null;
+}
+
 /** Main CAD Assembly Renderer (Editor & Stress Test) */
 function CadAssemblyGroup({
   clippingPlane,
@@ -539,6 +618,8 @@ function CadAssemblyGroup({
   }, [featureSteps]);
 
   const timelineScrubbing = featureSteps.length > 0 && timelineStep < featureSteps.length;
+  const activeTimelineStep =
+    timelineScrubbing && timelineStep > 0 ? (featureSteps[timelineStep - 1] ?? null) : null;
 
   // Build BufferGeometries once per part contentHash
   const geometries = useMemo(() => {
@@ -737,8 +818,17 @@ function CadAssemblyGroup({
         }
 
         const isGhosted = xrayEnabled || (mode === "stress_test" && !isStressTarget);
+        const isActiveTimelinePart =
+          activeTimelineStep !== null && activeTimelineStep.partId === part.partId;
+        const displayColorHex = isActiveTimelinePart
+          ? blendHexColor(
+              inst.colorHex,
+              activeTimelineStep.op === "Cut" || activeTimelineStep.op === "Hole" ? "#dc2626" : "#10b981",
+              0.46,
+            )
+          : inst.colorHex;
         const mat = getTactileCadMaterial({
-          colorHex: inst.colorHex,
+          colorHex: displayColorHex,
           materialKind: inst.material,
           enableFdmLayers: fdmLayersEnabled,
           layerHeightMm: part.printSettings.layerHeightMm,
@@ -799,7 +889,7 @@ function CadAssemblyGroup({
 
 /** Camera Controller with Z-up, 5 CAD navigation presets, smooth glide, and user-drag yield */
 function CadCameraRig({ overallBbox }: { overallBbox: [number, number, number, number, number, number] }) {
-  const { camera } = useThree();
+  const { camera, invalidate } = useThree();
   const controlsRef = useRef<OrbitControlsImpl>(null);
   const mode = useWorkbenchStore((s) => s.mode);
   const navPreset = useWorkbenchStore((s) => s.navPreset);
@@ -810,6 +900,10 @@ function CadCameraRig({ overallBbox }: { overallBbox: [number, number, number, n
   const assemblyId = useWorkbenchStore((s) => s.assemblyId);
   const customSpec = useWorkbenchStore((s) => s.customSpec);
   const partCount = useWorkbenchStore((s) => s.parts.length);
+
+  /** Once the user manually orbits/pans/zooms, incremental builds never yank their camera. */
+  const userHasOrbitedRef = useRef(false);
+  const prevPartCountRef = useRef(0);
 
   const glideRef = useRef<{
     active: boolean;
@@ -833,6 +927,7 @@ function CadCameraRig({ overallBbox }: { overallBbox: [number, number, number, n
     if (!cameraPresetRequest || !controlsRef.current) return;
     if (cameraPresetRequest.seq <= lastHandledPresetSeqRef.current) return;
     lastHandledPresetSeqRef.current = cameraPresetRequest.seq;
+    userHasOrbitedRef.current = false;
 
     const [x0, y0, z0, x1, y1, z1] = overallBbox;
     const center = new THREE.Vector3((x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5);
@@ -862,22 +957,32 @@ function CadCameraRig({ overallBbox }: { overallBbox: [number, number, number, n
       endTarget: center,
       t: 0,
     };
-  }, [cameraPresetRequest, overallBbox, camera]);
+    invalidate();
+  }, [cameraPresetRequest, overallBbox, camera, invalidate]);
 
   /**
-   * Re-frame when a different assembly is loaded.
-   *
-   * The mode effect below deliberately ignores bbox changes so a slider drag never yanks
-   * the camera — but that also meant opening a second example left the camera framed on
-   * the previous one. This arms a one-shot refit on the assembly switch and fires it on
-   * the first bbox that arrives with real geometry behind it.
+   * Re-frame when a different assembly is loaded or when a brand-new build renders its
+   * first part (`0 -> >0`). Once the user has manually orbited, subsequent incremental
+   * streaming/edit updates yield to the user's camera angle and never yank it back.
    */
   const pendingRefitRef = useRef(true);
   useEffect(() => {
+    userHasOrbitedRef.current = false;
     pendingRefitRef.current = true;
-  }, [assemblyId, customSpec]);
+  }, [assemblyId]);
 
   useEffect(() => {
+    if (!userHasOrbitedRef.current) {
+      pendingRefitRef.current = true;
+    }
+  }, [customSpec]);
+
+  useEffect(() => {
+    const transitionedFromEmpty = prevPartCountRef.current === 0 && partCount > 0;
+    prevPartCountRef.current = partCount;
+    if (transitionedFromEmpty && !userHasOrbitedRef.current) {
+      pendingRefitRef.current = true;
+    }
     if (!pendingRefitRef.current || partCount === 0) return;
     if (!controlsRef.current || mode === "build_it" || mode === "try_it") return;
     pendingRefitRef.current = false;
@@ -892,7 +997,8 @@ function CadCameraRig({ overallBbox }: { overallBbox: [number, number, number, n
       endTarget: center,
       t: 0,
     };
-  }, [overallBbox, partCount, mode, camera]);
+    invalidate();
+  }, [overallBbox, partCount, mode, camera, invalidate]);
 
   // Adjust camera nicely when switching workspace modes (Build it uses its own 7-DOF spring camera)
   useEffect(() => {
@@ -921,18 +1027,25 @@ function CadCameraRig({ overallBbox }: { overallBbox: [number, number, number, n
       endTarget: center,
       t: 0,
     };
-  }, [mode, camera]); // eslint-disable-line react-hooks/exhaustive-deps
+    invalidate();
+  }, [mode, camera, invalidate]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useFrame((_, dt) => {
     const g = glideRef.current;
     if (!g || !g.active || !controlsRef.current) return;
-    g.t = Math.min(1, g.t + dt / 0.38);
+    // Clamp dt so the first frame after a demand-mode idle pause starts the glide cleanly
+    const stepDt = Math.min(0.05, dt);
+    g.t = Math.min(1, g.t + stepDt / 0.38);
     // Cubic ease-out
     const ease = 1 - Math.pow(1 - g.t, 3);
     camera.position.lerpVectors(g.startPos, g.endPos, ease);
     controlsRef.current.target.lerpVectors(g.startTarget, g.endTarget, ease);
     controlsRef.current.update();
-    if (g.t >= 1) g.active = false;
+    if (g.t >= 1) {
+      g.active = false;
+    } else {
+      invalidate();
+    }
   });
 
   // ?perf=1 publishes the live orbit pose so the headless sweep can assert that scrubbing
@@ -1003,10 +1116,11 @@ function CadCameraRig({ overallBbox }: { overallBbox: [number, number, number, n
       camera.position.set(...detail.pos);
       controlsRef.current.target.set(...detail.target);
       controlsRef.current.update();
+      invalidate();
     };
     window.addEventListener("o3d:set-camera", onCustomCam);
     return () => window.removeEventListener("o3d:set-camera", onCustomCam);
-  }, [camera]);
+  }, [camera, invalidate]);
 
   return (
     <OrbitControls
@@ -1014,11 +1128,12 @@ function CadCameraRig({ overallBbox }: { overallBbox: [number, number, number, n
       makeDefault
       enabled={!disableOrbit}
       enableDamping
-      dampingFactor={0.08}
+      dampingFactor={0.14}
       minDistance={20}
       maxDistance={1200}
       mouseButtons={mouseButtons}
       onStart={() => {
+        userHasOrbitedRef.current = true;
         if (glideRef.current) glideRef.current.active = false;
         stopFollowingAgent();
       }}
@@ -1068,6 +1183,21 @@ export function CadCanvas({ tryItSceneNode, buildItSceneNode }: CadCanvasProps) 
   const unitSystem = useWorkbenchStore((s) => s.unitSystem);
   const agentCursor = useWorkbenchStore((s) => s.agentCursor);
   const renderStyle = useWorkbenchStore((s) => s.renderStyle);
+  const stressAnimate = useWorkbenchStore((s) => s.stressAnimate);
+  const timelinePlaying = useWorkbenchStore((s) => s.timelinePlaying);
+  const showInterferenceOverlay = useWorkbenchStore((s) => s.showInterferenceOverlay);
+  const overlapCount = useWorkbenchStore((s) => s.overlapHits.length);
+
+  // Idle-stop on-demand rendering: Editor stays at 0 GPU draw calls when resting, waking on
+  // orbit, slider, hover, timeline scrub, or camera glide. Continuous rAF runs only for
+  // physics/animated modes or active overlays.
+  const needsContinuousLoop =
+    mode === "try_it" ||
+    mode === "build_it" ||
+    (mode === "stress_test" && stressAnimate) ||
+    timelinePlaying ||
+    (showInterferenceOverlay && overlapCount > 0) ||
+    agentCursor.active;
 
   const { clippingPlane, planeCenter, planeSize } = useMemo(() => {
     const cx = (overallBbox[0] + overallBbox[3]) * 0.5;
@@ -1179,6 +1309,7 @@ export function CadCanvas({ tryItSceneNode, buildItSceneNode }: CadCanvasProps) 
       )}
 
       <Canvas
+        frameloop={needsContinuousLoop ? "always" : "demand"}
         shadows="soft"
         dpr={[1, 2]}
         camera={{ position: [195, -225, 165], fov: 36, near: 2, far: 3500 }}
@@ -1269,8 +1400,11 @@ export function CadCanvas({ tryItSceneNode, buildItSceneNode }: CadCanvasProps) 
         {/* Camera Rig (handles 5 CAD presets & view glides; Build it can yield to 7-DOF camera) */}
         <CadCameraRig overallBbox={overallBbox} />
 
+        {/* On-demand invalidation bridge when Editor state updates while idle-stopped */}
+        <DemandRenderDriver />
+
         {/* 5-Tier Adaptive DPR / Shadow LOD + GPU draw-call & frame-time telemetry */}
-        <AdaptiveQualityGovernor />
+        <AdaptiveQualityGovernor demandMode={!needsContinuousLoop} />
       </Canvas>
 
       {/* Perf telemetry HUD — opt-in via ?perf=1, refreshed by direct DOM mutation */}

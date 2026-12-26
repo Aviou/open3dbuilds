@@ -137,9 +137,20 @@ export function FeatureTimelineBar() {
         <div className="min-w-[168px] max-w-[228px] leading-tight">
           <div
             data-testid="timeline-step-label"
-            className="font-mono-num text-[11px] font-semibold text-[#257de0]"
+            className="flex items-center gap-1.5 font-mono-num text-[11px] font-semibold text-[#257de0]"
           >
-            {complete ? `Complete · ${total} steps` : `Step ${timelineStep} / ${total}`}
+            <span>{complete ? `Complete · ${total} steps` : `Step ${timelineStep} / ${total}`}</span>
+            {!complete && timelineStep > 0 && currentStep && (
+              <span
+                className={`rounded px-1 py-px text-[9.5px] font-bold ${
+                  currentStep.op === "Cut" || currentStep.op === "Hole"
+                    ? "bg-[#fdeaea] text-[#b3261e]"
+                    : "bg-[#e6f6ee] text-[#0b6b45]"
+                }`}
+              >
+                {currentStep.op === "Cut" || currentStep.op === "Hole" ? "− Cut" : "+ Add"}
+              </span>
+            )}
           </div>
           <div className="truncate text-[11px] text-[#00000099]">
             {complete

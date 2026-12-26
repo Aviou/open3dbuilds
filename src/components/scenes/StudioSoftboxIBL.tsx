@@ -267,7 +267,7 @@ export function StudioSoftboxIBL({
   intensity?: number;
   hdriUrl?: string;
 }) {
-  const { gl, scene } = useThree();
+  const { gl, scene, invalidate } = useThree();
 
   useEffect(() => {
     if (!enabled) return;
@@ -288,6 +288,7 @@ export function StudioSoftboxIBL({
     // Expose the raw prefiltered equirect so custom GLSL can do the single-tap
     // textureLod(env, uv, 5.0 * rough * (2.0 - rough)) roughness lookup.
     scene.userData.o3dStudioEnvEquirect = studioEnv.texture;
+    invalidate();
 
     // 2. Try it only: asynchronously upgrade to the real CC0 room HDRI.
     if (hdriUrl) {
@@ -309,6 +310,7 @@ export function StudioSoftboxIBL({
             (scene as THREE.Scene & { environmentIntensity: number }).environmentIntensity = intensity;
           }
           oldRT.dispose();
+          invalidate();
         },
         undefined,
         () => {
@@ -329,7 +331,7 @@ export function StudioSoftboxIBL({
       studioEnv.dispose();
       pmrem.dispose();
     };
-  }, [enabled, intensity, hdriUrl, gl, scene]);
+  }, [enabled, intensity, hdriUrl, gl, scene, invalidate]);
 
   return null;
 }

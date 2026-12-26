@@ -1,7 +1,10 @@
 // Parametric CAD Author & Iterative Refinement Endpoint (Vercel AI SDK v5)
 
+import { streamObject, streamText, zodSchema } from "ai";
 import { generateStructuredObject, shouldPreferTextJson } from "@/lib/ai/structured-output";
 import { extractByokFromRequest, resolveModelForRole } from "@/lib/ai/model-router";
+import { supportsCustomTemperature } from "@/lib/ai/provider-probe";
+import { extractCompletePrimitivesFromText, filterCompletePrimitives } from "@/lib/ai/stream-primitives";
 import { toAiImagePart, type AiImagePart } from "@/lib/ai/image-part";
 import { sanitizeAiError } from "@/lib/ai/error-sanitize";
 import { CAD_AUTHOR_PROMPT } from "@/lib/ai/prompts";
@@ -99,6 +102,143 @@ export async function POST(req: Request) {
         modelUsed: `${resolved.provider}:${resolved.modelId}`,
       };
     };
+
+    // Progressive NDJSON streaming: emits each complete primitive live as tokens arrive so the
+    // 3D viewport grows piece-by-piece instead of waiting 40–180s for the full JSON response.
+    if (req.headers.get("x-stream-ndjson") === "1") {
+      const encoder = new TextEncoder();
+      const preferText = shouldPreferTextJson(cfg.baseUrl, resolved.modelId);
+      const safeTemp = supportsCustomTemperature(resolved.modelId) ? 0.15 : undefined;
+
+      const stream = new ReadableStream({
+        async start(controller) {
+          const sendLine = (obj: Record<string, unknown>) => {
+            try {
+              controller.enqueue(encoder.encode(`${JSON.stringify(obj)}\n`));
+            } catch {
+              // client disconnected
+            }
+          };
+
+          sendLine({ type: "ping" });
+          const heartbeat = setInterval(() => sendLine({ type: "ping" }), 5000);
+
+          let lastSentCount = 0;
+
+          const runTextStream = async () => {
+            let jsonSchemaText = "";
+            try {
+              jsonSchemaText = JSON.stringify(zodSchema(CadAuthorOutputSchema).jsonSchema);
+            } catch {
+              jsonSchemaText = "";
+            }
+            const sys =
+              `${CAD_AUTHOR_PROMPT}\n\nCRITICAL OUTPUT FORMAT: Respond with ONLY a single raw valid JSON object (no markdown fences, no prose before or after)` +
+              (jsonSchemaText ? ` strictly conforming to this JSON Schema:\n${jsonSchemaText}` : ".");
+
+            const res = streamText({
+              model: resolved.model,
+              system: sys,
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              messages: [{ role: "user", content }] as any,
+              ...(safeTemp !== undefined ? { temperature: safeTemp } : {}),
+            });
+
+            let rawBuf = "";
+            for await (const delta of res.textStream) {
+              rawBuf += delta;
+              const extracted = extractCompletePrimitivesFromText(rawBuf);
+              if (extracted.primitives.length > lastSentCount) {
+                const latest = extracted.primitives[extracted.primitives.length - 1];
+                lastSentCount = extracted.primitives.length;
+                sendLine({
+                  type: "progress",
+                  title: extracted.title,
+                  primitives: extracted.primitives,
+                  latestOp: latest.operation ?? "add",
+                  latestName: latest.name,
+                });
+              }
+            }
+
+            const trimmed = rawBuf.trim();
+            const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+            const cand = fenced ? fenced[1].trim() : trimmed;
+            const startIdx = cand.indexOf("{");
+            const endIdx = cand.lastIndexOf("}");
+            const parsedJson = JSON.parse(startIdx >= 0 && endIdx > startIdx ? cand.slice(startIdx, endIdx + 1) : cand);
+            const validated = CadAuthorOutputSchema.parse(parsedJson);
+            return {
+              ...validated,
+              modelUsed: `${resolved.provider}:${resolved.modelId}`,
+            };
+          };
+
+          try {
+            let finalPayload: Record<string, unknown>;
+            if (preferText) {
+              finalPayload = await runTextStream();
+            } else {
+              try {
+                const res = streamObject({
+                  model: resolved.model,
+                  schema: CadAuthorOutputSchema,
+                  system: CAD_AUTHOR_PROMPT,
+                  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                  messages: [{ role: "user", content }] as any,
+                  ...(safeTemp !== undefined ? { temperature: safeTemp } : {}),
+                });
+
+                for await (const partial of res.partialObjectStream) {
+                  const ca = partial?.customAssembly;
+                  if (ca?.primitives) {
+                    const complete = filterCompletePrimitives(ca.primitives);
+                    if (complete.length > lastSentCount) {
+                      const latest = complete[complete.length - 1];
+                      lastSentCount = complete.length;
+                      sendLine({
+                        type: "progress",
+                        title: typeof ca.title === "string" ? ca.title : undefined,
+                        primitives: complete,
+                        latestOp: latest.operation ?? "add",
+                        latestName: latest.name,
+                      });
+                    }
+                  }
+                }
+                const finalObj = await res.object;
+                finalPayload = {
+                  ...finalObj,
+                  modelUsed: `${resolved.provider}:${resolved.modelId}`,
+                };
+              } catch {
+                // Seamless fallback to incremental text streaming for gateways that reject json_schema streaming
+                finalPayload = await runTextStream();
+              }
+            }
+            sendLine({ type: "result", data: finalPayload });
+          } catch (err) {
+            const message = sanitizeAiError(err, "CAD Author failed");
+            sendLine({
+              type: "error",
+              error: message,
+              status: message === "NO_BYOK_KEY" ? 401 : 500,
+            });
+          } finally {
+            clearInterval(heartbeat);
+            controller.close();
+          }
+        },
+      });
+
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/x-ndjson; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+        },
+      });
+    }
 
     // When the browser requests keepalive streaming, emit periodic JSON whitespace newlines so
     // reverse proxies / serverless gateways do not kill slow reasoning models with 504 at 60s.

@@ -248,7 +248,7 @@ export async function runMultimodalRefinementLoop(
         method: "POST",
         headers: {
           ...headers,
-          "x-keepalive": "1",
+          "x-stream-ndjson": "1",
         },
         signal,
         body: JSON.stringify({
@@ -278,7 +278,7 @@ export async function runMultimodalRefinementLoop(
         throw new AiRequestError(msg, authorRes.status);
       }
 
-      const authorData = (await authorRes.json()) as {
+      type AuthorResponsePayload = {
         error?: string;
         status?: number;
         summary: string;
@@ -288,6 +288,149 @@ export async function runMultimodalRefinementLoop(
         customAssembly?: CustomAssemblySpec;
         modelUsed?: string;
       };
+
+      let authorData: AuthorResponsePayload | null = null;
+      const contentType = authorRes.headers.get("content-type") ?? "";
+      let lastPartialSpec: CustomAssemblySpec | null = null;
+      let streamedPartCount = 0;
+
+      if (contentType.includes("ndjson") && authorRes.body) {
+        const reader = authorRes.body.getReader();
+        const decoder = new TextDecoder();
+        let lineBuf = "";
+        let streamError: AiRequestError | null = null;
+        const startedAt = Date.now();
+        let lastPreviewBuildAt = 0;
+        let previewChain: Promise<void> = Promise.resolve();
+
+        const schedulePartialPreview = (spec: CustomAssemblySpec, force: boolean) => {
+          const now = Date.now();
+          if (!force && now - lastPreviewBuildAt < 350) return;
+          lastPreviewBuildAt = now;
+          previewChain = previewChain.then(async () => {
+            if (signal.aborted) return;
+            try {
+              const previewRes = await supervisor.build({
+                assemblyId: "custom",
+                params: currentState.params,
+                suppressedFeatures: {},
+                customSpec: spec,
+                quality: "draft",
+              });
+              if (!signal.aborted && previewRes.parts.length > 0) {
+                useWorkbenchStore
+                  .getState()
+                  .setBuildResult(previewRes, undefined, undefined, { skipVersionCommit: true });
+              }
+            } catch {
+              // Non-fatal: wait for the next complete primitive or final assembly
+            }
+          });
+        };
+
+        const handleNdjsonLine = (rawLine: string) => {
+          const trimmed = rawLine.trim();
+          if (!trimmed) return;
+          let ev: {
+            type?: string;
+            title?: string;
+            primitives?: CustomAssemblySpec["primitives"];
+            latestOp?: string;
+            latestName?: string;
+            data?: AuthorResponsePayload;
+            error?: string;
+            status?: number;
+          };
+          try {
+            ev = JSON.parse(trimmed);
+          } catch {
+            return;
+          }
+          const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+          if (ev.type === "ping") {
+            if (streamedPartCount === 0) {
+              st.setChatBusy(true, `CAD Author round ${round}/${maxRounds} (${elapsedSec}s)...`);
+            }
+          } else if (ev.type === "progress" && Array.isArray(ev.primitives) && ev.primitives.length > 0) {
+            streamedPartCount = ev.primitives.length;
+            const partialSpec: CustomAssemblySpec = {
+              id: currentState.customSpec?.id || "custom-stream",
+              title: ev.title || currentState.projectTitle || "Custom Build",
+              description: currentState.customSpec?.description || "Streaming parametric build",
+              primitives: ev.primitives,
+              params: currentState.customSpec?.params,
+            };
+            lastPartialSpec = partialSpec;
+            const opPrefix = ev.latestOp === "subtract" ? "−" : "+";
+            const partName = ev.latestName || `part ${streamedPartCount}`;
+            st.setChatBusy(true, `Building part ${streamedPartCount} (${elapsedSec}s): ${partName}...`);
+            st.setAgentCursor({
+              active: true,
+              following: true,
+              label: `${opPrefix} ${partName}`,
+              positionMm: [0, 0, 58],
+            });
+            schedulePartialPreview(partialSpec, streamedPartCount === 1);
+          } else if (ev.type === "result" && ev.data) {
+            authorData = ev.data;
+          } else if (ev.type === "error") {
+            streamError = new AiRequestError(
+              sanitizeAiError(ev.error || "CAD Author failed", "CAD Author failed"),
+              ev.status ?? 500,
+            );
+          }
+        };
+
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            lineBuf += decoder.decode(value, { stream: true });
+            let nl = lineBuf.indexOf("\n");
+            while (nl !== -1) {
+              handleNdjsonLine(lineBuf.slice(0, nl));
+              lineBuf = lineBuf.slice(nl + 1);
+              nl = lineBuf.indexOf("\n");
+            }
+          }
+          if (lineBuf.trim()) handleNdjsonLine(lineBuf);
+        } catch (readErr) {
+          if (!signal.aborted && !isAbortError(readErr)) {
+            streamError = new AiRequestError(
+              sanitizeAiError(readErr, "Stream interrupted"),
+              504,
+            );
+          } else {
+            throw readErr;
+          }
+        } finally {
+          await previewChain;
+        }
+
+        if (streamError || !authorData) {
+          // If partial parts were already streamed and built, preserve them on screen as an editable customSpec!
+          if (lastPartialSpec && useWorkbenchStore.getState().parts.length > 0) {
+            const stNow = useWorkbenchStore.getState();
+            if (typeof window !== "undefined") {
+              (window as unknown as { __o3dPrebuiltSig?: string }).__o3dPrebuiltSig = JSON.stringify({
+                assemblyId: "custom",
+                params: stNow.params,
+                suppressedFeatures: stNow.suppressedFeatures,
+                customSpec: lastPartialSpec,
+              });
+            }
+            stNow.setCustomAssembly(lastPartialSpec, { preserveVersions: hadExistingVersion });
+            const baseMsg = streamError ? streamError.message : "Stream ended before final summary";
+            throw new AiRequestError(
+              `${baseMsg} — kept ${streamedPartCount} partial part(s) on screen so you can inspect or continue.`,
+              streamError?.status ?? 500,
+            );
+          }
+          throw streamError ?? new AiRequestError("CAD Author stream closed without a result", 500);
+        }
+      } else {
+        authorData = (await authorRes.json()) as AuthorResponsePayload;
+      }
 
       if (authorData.error) {
         throw new AiRequestError(

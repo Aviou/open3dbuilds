@@ -45,6 +45,8 @@ export interface ViewportTelemetry {
   textures: number;
   cachedMaterials: number;
   interacting: boolean;
+  /** Monotonic counter of rendered frames (stays flat at 0 delta while idle in demand mode). */
+  frameCount: number;
 }
 
 declare global {
@@ -53,7 +55,13 @@ declare global {
   }
 }
 
-export function AdaptiveQualityGovernor({ enabled = true }: { enabled?: boolean }) {
+export function AdaptiveQualityGovernor({
+  enabled = true,
+  demandMode = false,
+}: {
+  enabled?: boolean;
+  demandMode?: boolean;
+}) {
   const gl = useThree((s) => s.gl);
   const scene = useThree((s) => s.scene);
   const setDpr = useThree((s) => s.setDpr);
@@ -65,6 +73,7 @@ export function AdaptiveQualityGovernor({ enabled = true }: { enabled?: boolean 
   const hudRef = useRef<HTMLElement | null>(null);
   const hudCooldownRef = useRef(0);
   const settleFramesRef = useRef(0);
+  const frameCountRef = useRef(0);
 
   const baseDpr =
     typeof window === "undefined" ? 1 : Math.min(2, Math.max(1, window.devicePixelRatio || 1));
@@ -171,12 +180,19 @@ export function AdaptiveQualityGovernor({ enabled = true }: { enabled?: boolean 
   useFrame((_, dt) => {
     if (!enabled) return;
 
-    const frameMs = Math.min(200, dt * 1000);
-    // Exponential moving average smooths single-frame spikes (GC, shader compiles).
-    emaMsRef.current = emaMsRef.current * 0.82 + frameMs * 0.18;
+    frameCountRef.current += 1;
+    const interacting = performance.now() < interactingUntilRef.current;
+
+    // In frameloop="demand" mode, the first frame after sitting idle carries a large wall-clock dt.
+    // Never feed an idle wakeup gap into the frame-time EMA or downgrade quality tier because of it.
+    const isDemandIdleWakeup = demandMode && !interacting && dt > 0.14;
+    const frameMs = isDemandIdleWakeup ? emaMsRef.current : Math.min(200, dt * 1000);
+    if (!isDemandIdleWakeup) {
+      // Exponential moving average smooths single-frame spikes (GC, shader compiles).
+      emaMsRef.current = emaMsRef.current * 0.82 + frameMs * 0.18;
+    }
     const ema = emaMsRef.current;
 
-    const interacting = performance.now() < interactingUntilRef.current;
     const tier = tierRef.current;
 
     if (pinnedTier !== null) {
@@ -231,6 +247,7 @@ export function AdaptiveQualityGovernor({ enabled = true }: { enabled?: boolean 
       textures: info.memory.textures,
       cachedMaterials: tactileMaterialCacheSize(),
       interacting,
+      frameCount: frameCountRef.current,
     };
     window.__o3dTelemetry = telemetry;
 
