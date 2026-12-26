@@ -10,6 +10,12 @@ import { sanitizeAiError } from "@/lib/ai/error-sanitize";
 import { pinsForApi, serializeOpenPins } from "@/lib/ai/pin-context";
 import { getCadKernelSupervisor } from "@/lib/kernel/supervisor";
 import { render4ViewContactSheetPng, renderHatchedSectionCutPng } from "./cpu-rasterizer";
+import {
+  evaluateDimensionCompliance,
+  mergeDimensionConstraints,
+  selectCritiqueViews,
+  type ReferenceImageMeta,
+} from "./view-constraints";
 import type { DesignBlueprint, VisionCritique } from "@/lib/ai/schemas";
 import type { CustomAssemblySpec } from "@/workers/protocol";
 
@@ -86,12 +92,21 @@ function isAuthOrConfigError(err: unknown): boolean {
 export async function runMultimodalRefinementLoop(
   userPrompt: string,
   referenceImages: string[],
-  opts?: { freshBuild?: boolean; pinNotes?: PinNote[] },
+  opts?: {
+    freshBuild?: boolean;
+    pinNotes?: PinNote[];
+    referenceImageMeta?: ReferenceImageMeta[];
+    dimensionLock?: { xMm?: number; yMm?: number; zMm?: number } | null;
+  },
 ): Promise<void> {
   const st = useWorkbenchStore.getState();
   const byok = st.byok;
   const headers = buildByokHeaders(byok);
   const supervisor = getCadKernelSupervisor();
+
+  const refMeta = opts?.referenceImageMeta;
+  const dimensionConstraints = mergeDimensionConstraints(opts?.dimensionLock, userPrompt);
+  const critiqueViews = selectCritiqueViews(refMeta);
 
   const openPins = (opts?.pinNotes ?? []).filter((p) => p.status === "open" && p.text.trim());
   const pinBlock = serializeOpenPins(openPins, st.projectTitle);
@@ -156,6 +171,8 @@ export async function runMultimodalRefinementLoop(
         body: JSON.stringify({
           userPrompt,
           referenceImages,
+          referenceImageMeta: refMeta,
+          dimensionConstraints,
           customModelId: byok.modelId,
           customSupportsVision: byok.supportsVision,
         }),
@@ -211,6 +228,7 @@ export async function runMultimodalRefinementLoop(
     // 3. CAD Author + Vision Critic Self-Critique Loop (up to maxVisionRounds)
     const maxRounds = Math.max(1, Math.min(5, byok.maxVisionRounds || 3));
     let lastCritique: VisionCritique | undefined;
+    let lastDimensionFeedback: string[] = [];
 
     for (let round = 1; round <= maxRounds; round++) {
       if (signal.aborted) break;
@@ -227,13 +245,17 @@ export async function runMultimodalRefinementLoop(
       const prevParams = { ...currentState.params };
       const hadExistingVersion = currentState.versions.length > 0 && !looksLikeNewObject;
 
+      const combinedDiagnostics = [
+        ...lastDimensionFeedback,
+        ...currentState.diagnostics
+          .filter((d) => d.severity !== "info")
+          .map((d) => d.message),
+      ].slice(0, 10);
+
       const geometryFeedback =
-        currentState.diagnostics.length > 0 || currentState.overlapHits.length > 0
+        combinedDiagnostics.length > 0 || currentState.overlapHits.length > 0
           ? {
-              diagnostics: currentState.diagnostics
-                .filter((d) => d.severity !== "info")
-                .map((d) => d.message)
-                .slice(0, 8),
+              diagnostics: combinedDiagnostics,
               overlaps: currentState.overlapHits.slice(0, 6).map((h) => ({
                 bodyA: h.bodyA,
                 bodyB: h.bodyB,
@@ -261,6 +283,8 @@ export async function runMultimodalRefinementLoop(
           pinNotes: pinPayload,
           blueprint,
           referenceImages,
+          referenceImageMeta: refMeta,
+          dimensionConstraints,
           previousCritique: lastCritique,
           geometryFeedback,
           iteration: round,
@@ -507,6 +531,23 @@ export async function runMultimodalRefinementLoop(
         );
       }
 
+      // Deterministic 3-view dimension compliance check against user-locked / prompt constraints
+      const actualDimsMm: [number, number, number] = [
+        Number((buildRes.overallBbox[3] - buildRes.overallBbox[0]).toFixed(1)),
+        Number((buildRes.overallBbox[4] - buildRes.overallBbox[1]).toFixed(1)),
+        Number((buildRes.overallBbox[5] - buildRes.overallBbox[2]).toFixed(1)),
+      ];
+      const dimCompliance = dimensionConstraints
+        ? evaluateDimensionCompliance(actualDimsMm, dimensionConstraints)
+        : null;
+      lastDimensionFeedback = dimCompliance && !dimCompliance.passed ? dimCompliance.feedbackLines : [];
+      const dimSummaryLine = dimCompliance
+        ? `\n\n${dimCompliance.passed ? "✓" : "⚠︎"} ${dimCompliance.summary}`
+        : "";
+      const lockedDimFailed = Boolean(
+        dimCompliance && !dimCompliance.passed && dimensionConstraints?.source === "user_lock",
+      );
+
       // Render pure-CPU 2×SSAA 1280×960 4-view contact sheet + hatched section cut
       st.setChatBusy(true, `Vision Critic inspecting 4-view render (round ${round}/${maxRounds})...`);
       st.setAgentCursor({
@@ -520,7 +561,7 @@ export async function runMultimodalRefinementLoop(
         buildRes.parts,
         buildRes.instances,
         buildRes.overallBbox,
-        ["iso", "under", "front", "top"],
+        critiqueViews,
         1,
       );
       const sectionCut = renderHatchedSectionCutPng(
@@ -542,17 +583,17 @@ export async function runMultimodalRefinementLoop(
             userPrompt: promptWithPins,
             blueprintJson: blueprint,
             referenceImages,
+            referenceImageMeta: refMeta,
+            dimensionConstraints,
+            critiqueViews,
             contactSheetPng: sheet.dataUrl,
             sectionCutPng: sectionCut.dataUrl,
             geometryMetrics: {
-              overallBboxMm: [
-                Number((buildRes.overallBbox[3] - buildRes.overallBbox[0]).toFixed(1)),
-                Number((buildRes.overallBbox[4] - buildRes.overallBbox[1]).toFixed(1)),
-                Number((buildRes.overallBbox[5] - buildRes.overallBbox[2]).toFixed(1)),
-              ],
+              overallBboxMm: actualDimsMm,
               partCount: buildRes.instances.length,
               overhangWarnings: [],
               collisionWarnings: buildRes.diagnostics.map((d) => d.message),
+              dimensionCompliance: dimCompliance?.feedbackLines ?? [],
             },
             iteration: round,
             customModelId: byok.modelId,
@@ -570,46 +611,62 @@ export async function runMultimodalRefinementLoop(
           const severeCount = cData.critique.defects.filter(
             (d) => d.severity === "critical" || d.severity === "major",
           ).length;
+          const shouldContinueForDims = lockedDimFailed && round < maxRounds;
+          const isFinalRound =
+            (!shouldContinueForDims && (cData.critique.verdict === "PASS" || severeCount === 0)) ||
+            round === maxRounds;
 
           useWorkbenchStore.getState().addChatMessage({
             role: "assistant",
             content:
-              (cData.critique.verdict === "PASS" || round === maxRounds
+              (isFinalRound
                 ? `${authorData.summary} (Verified via 2×SSAA 4-view + section cut, round ${round}/${maxRounds}.)`
-                : `Round ${round} visual audit spotted ${severeCount} major issue(s): ${cData.critique.defects
-                    .slice(0, 2)
-                    .map((d) => d.description)
-                    .join("; ")}. Refining geometry now...`) +
+                : shouldContinueForDims && severeCount === 0
+                  ? `Round ${round} dimension lock check spotted scale drift — refining exact 3-view dimensions now...`
+                  : `Round ${round} visual audit spotted ${severeCount} major issue(s): ${cData.critique.defects
+                      .slice(0, 2)
+                      .map((d) => d.description)
+                      .join("; ")}. Refining geometry now...`) +
+              dimSummaryLine +
               (refWarning ? `\n\n⚠︎ ${refWarning}` : ""),
             visionCritique: {
               iteration: round,
-              verdict: cData.critique.verdict,
+              verdict: shouldContinueForDims ? "REVISE" : cData.critique.verdict,
               contactSheetDataUrl: sheet.dataUrl,
               sectionCutDataUrl: sectionCut.dataUrl,
               scores: cData.critique.scores,
-              defectCount: cData.critique.defects.length,
+              defectCount: cData.critique.defects.length + (lockedDimFailed ? dimCompliance!.feedbackLines.length : 0),
             },
-            artifactCard:
-              cData.critique.verdict === "PASS" || round === maxRounds
-                ? {
-                    title: useWorkbenchStore.getState().projectTitle,
-                    version: `v${useWorkbenchStore.getState().activeVersion}`,
-                    partCount: buildRes.instances.length,
-                    massGrams: buildRes.totalMassGrams,
-                  }
-                : undefined,
+            artifactCard: isFinalRound
+              ? {
+                  title: useWorkbenchStore.getState().projectTitle,
+                  version: `v${useWorkbenchStore.getState().activeVersion}`,
+                  partCount: buildRes.instances.length,
+                  massGrams: buildRes.totalMassGrams,
+                }
+              : undefined,
           });
 
-          if (cData.critique.verdict === "PASS" || severeCount === 0) {
+          if (isFinalRound) {
             break;
           }
           continue;
         }
 
-        // Vision intentionally skipped (text-only model)
+        // Vision intentionally skipped (text-only model), but still enforce user-locked dimensions!
+        if (lockedDimFailed && round < maxRounds) {
+          useWorkbenchStore.getState().addChatMessage({
+            role: "assistant",
+            content:
+              `Round ${round} dimension lock check detected drift — refining to match exact target dimensions...` +
+              dimSummaryLine,
+          });
+          continue;
+        }
+
         useWorkbenchStore.getState().addChatMessage({
           role: "assistant",
-          content: authorData.summary + (refWarning ? `\n\n⚠︎ ${refWarning}` : ""),
+          content: authorData.summary + dimSummaryLine + (refWarning ? `\n\n⚠︎ ${refWarning}` : ""),
           artifactCard: {
             title: useWorkbenchStore.getState().projectTitle,
             version: `v${useWorkbenchStore.getState().activeVersion}`,
@@ -633,6 +690,7 @@ export async function runMultimodalRefinementLoop(
         role: "assistant",
         content:
           `${authorData.summary}` +
+          dimSummaryLine +
           (refWarning ? `\n\n⚠︎ ${refWarning}` : "") +
           `\n\n⚠︎ Visual self-check failed (${critiqueErrMsg || "unknown error"}) — this build was not visually verified.`,
         artifactCard: {
@@ -665,6 +723,8 @@ export async function runMultimodalRefinementLoop(
     const retryPayload = {
       prompt: userPrompt,
       attachments: referenceImages,
+      referenceImageMeta: refMeta,
+      dimensionLock: opts?.dimensionLock ?? undefined,
       freshBuild: opts?.freshBuild,
     };
 

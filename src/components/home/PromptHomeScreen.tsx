@@ -29,6 +29,12 @@ import { SHOWCASE_CARDS } from "@/lib/kernel/showcase-cards";
 import { isByokVerified, byokShortLabel } from "@/lib/ai/byok";
 import { GITHUB_ISSUES_URL, GITHUB_REPO_URL, LICENSE_URL } from "@/lib/links";
 import { IsoLogoMark } from "@/components/studio/IsoLogoMark";
+import {
+  inferReferenceViewTag,
+  nextReferenceViewTag,
+  referenceViewShortLabel,
+  type ReferenceImageAttachment,
+} from "@/lib/vision/view-constraints";
 
 /** Extensions the importer can read; anything else dropped on the composer is ignored. */
 const CAD_FILE_RE = /\.(stl|obj|3mf|step|stp|svg|dxf)$/i;
@@ -70,7 +76,10 @@ export function PromptHomeScreen() {
   const byok = useWorkbenchStore((s) => s.byok);
 
   const [prompt, setPrompt] = useState("");
-  const [attachments, setAttachments] = useState<Array<{ name: string; dataUrl: string }>>([]);
+  const [attachments, setAttachments] = useState<ReferenceImageAttachment[]>([]);
+  const [dimLockX, setDimLockX] = useState("");
+  const [dimLockY, setDimLockY] = useState("");
+  const [dimLockZ, setDimLockZ] = useState("");
   const [attaching, setAttaching] = useState(false);
   // A ref, not state: submitting swaps this whole screen for the workbench in the same
   // commit, so re-rendering the button first would mutate a subtree React is unmounting.
@@ -86,11 +95,20 @@ export function PromptHomeScreen() {
       // Reference photos are re-encoded to <= 1024 px in a canvas before they ever reach
       // the network: a raw phone photo would blow past the 4.5 MB request body limit.
       const { conditionReferenceImages } = await import("@/lib/vision/downscale-reference");
-      const next = await conditionReferenceImages(files, 3);
-      setAttachments((prev) => [...prev, ...next].slice(0, 3));
+      const next = await conditionReferenceImages(files, 4);
+      const tagged: ReferenceImageAttachment[] = next.map((item) => ({
+        ...item,
+        view: inferReferenceViewTag(item.name),
+      }));
+      setAttachments((prev) => [...prev, ...tagged].slice(0, 4));
     } finally {
       setAttaching(false);
     }
+  };
+
+  const parseDim = (raw: string): number | undefined => {
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 2 && n <= 2000 ? n : undefined;
   };
 
   const submit = async (override?: string) => {
@@ -98,11 +116,17 @@ export function PromptHomeScreen() {
     if (!text && attachments.length === 0) return;
     if (submittedRef.current) return;
 
+    const xMm = parseDim(dimLockX);
+    const yMm = parseDim(dimLockY);
+    const zMm = parseDim(dimLockZ);
+    const dimensionLock =
+      xMm !== undefined || yMm !== undefined || zMm !== undefined ? { xMm, yMm, zMm } : undefined;
+
     // Every AI action goes through the verified-key gate. Without a verified key the
     // request is held and the API Key modal opens; the held prompt runs the moment a live
     // Test & Save passes — nothing is faked and nothing is lost.
     const { submitAiAction } = await import("@/lib/ai/pending-action");
-    const ran = await submitAiAction({ kind: "home_prompt", text, attachments });
+    const ran = await submitAiAction({ kind: "home_prompt", text, attachments, dimensionLock });
     if (ran) submittedRef.current = true;
   };
 
@@ -235,25 +259,84 @@ export function PromptHomeScreen() {
             />
 
             {attachments.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 px-3 pb-2">
-                {attachments.map((att, idx) => (
-                  <span
-                    key={`${att.name}-${idx}`}
-                    className="flex items-center gap-1.5 rounded-lg border border-black/10 bg-[#faf9f5] py-1 pl-1 pr-1.5 text-[11.5px]"
-                  >
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={att.dataUrl} alt="" className="h-5 w-5 rounded object-cover" />
-                    <span className="max-w-[120px] truncate text-[#16191daa]">{att.name}</span>
-                    <button
-                      type="button"
-                      onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
-                      className="text-[#16191d66] hover:text-[#16191d]"
-                      aria-label={`Remove ${att.name}`}
+              <div className="space-y-1.5 px-3 pb-2">
+                <div className="flex flex-wrap gap-1.5">
+                  {attachments.map((att, idx) => (
+                    <span
+                      key={`${att.name}-${idx}`}
+                      className="flex items-center gap-1.5 rounded-lg border border-black/10 bg-[#faf9f5] py-1 pl-1 pr-1.5 text-[11.5px]"
                     >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </span>
-                ))}
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={att.dataUrl} alt="" className="h-5 w-5 rounded object-cover" />
+                      <span className="max-w-[110px] truncate text-[#16191daa]">{att.name}</span>
+                      <button
+                        type="button"
+                        data-testid={`home-ref-view-${idx}`}
+                        onClick={() =>
+                          setAttachments((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, view: nextReferenceViewTag(item.view) } : item,
+                            ),
+                          )
+                        }
+                        title="Click to cycle orthographic view angle (Front / Right / Top / 3-View)"
+                        className="rounded bg-[#e7f2fc] px-1.5 py-0.5 text-[10px] font-semibold text-[#1d5fbf] hover:bg-[#d5e8fa]"
+                      >
+                        {referenceViewShortLabel(att.view)}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                        className="text-[#16191d66] hover:text-[#16191d]"
+                        aria-label={`Remove ${att.name}`}
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#16191d88]">
+                  <span className="font-medium text-[#16191daa]">Target size (mm, optional):</span>
+                  <input
+                    type="number"
+                    min={2}
+                    max={2000}
+                    step={1}
+                    placeholder="W (X)"
+                    aria-label="Target width X in mm"
+                    data-testid="home-dim-x"
+                    value={dimLockX}
+                    onChange={(e) => setDimLockX(e.target.value)}
+                    className="h-6 w-[62px] rounded border border-black/12 bg-[#faf9f5] px-1.5 font-mono-num text-[11px] text-[#16191d] outline-none focus:border-[#2563eb]"
+                  />
+                  <span>×</span>
+                  <input
+                    type="number"
+                    min={2}
+                    max={2000}
+                    step={1}
+                    placeholder="D (Y)"
+                    aria-label="Target depth Y in mm"
+                    data-testid="home-dim-y"
+                    value={dimLockY}
+                    onChange={(e) => setDimLockY(e.target.value)}
+                    className="h-6 w-[62px] rounded border border-black/12 bg-[#faf9f5] px-1.5 font-mono-num text-[11px] text-[#16191d] outline-none focus:border-[#2563eb]"
+                  />
+                  <span>×</span>
+                  <input
+                    type="number"
+                    min={2}
+                    max={2000}
+                    step={1}
+                    placeholder="H (Z)"
+                    aria-label="Target height Z in mm"
+                    data-testid="home-dim-z"
+                    value={dimLockZ}
+                    onChange={(e) => setDimLockZ(e.target.value)}
+                    className="h-6 w-[62px] rounded border border-black/12 bg-[#faf9f5] px-1.5 font-mono-num text-[11px] text-[#16191d] outline-none focus:border-[#2563eb]"
+                  />
+                  <span className="text-[10.5px] text-[#16191d66]">up to 4 views</span>
+                </div>
               </div>
             )}
 

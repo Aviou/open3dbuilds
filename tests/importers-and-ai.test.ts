@@ -18,6 +18,14 @@ import {
   extractCompletePrimitivesFromText,
   filterCompletePrimitives,
 } from "@/lib/ai/stream-primitives";
+import {
+  evaluateDimensionCompliance,
+  extractPromptDimensions,
+  formatMultiViewPromptContext,
+  inferReferenceViewTag,
+  mergeDimensionConstraints,
+  selectCritiqueViews,
+} from "@/lib/vision/view-constraints";
 import { buildCustomBuildPlan } from "@/lib/kernel/custom-metadata";
 import type { PackedPartMesh } from "@/workers/protocol";
 
@@ -242,5 +250,53 @@ describe("AI Image Payloads, Error Sanitization & Custom Metadata", () => {
     ]);
     assert.equal(filtered.length, 1);
     assert.equal(filtered[0].id, "ok1");
+  });
+
+  it("infers multi-view tags, selects matching orthographic critique angles, and enforces 3-view dimension compliance", () => {
+    assert.equal(inferReferenceViewTag("bracket_front.png"), "front");
+    assert.equal(inferReferenceViewTag("enclosure_top_view.jpg"), "top");
+    assert.equal(inferReferenceViewTag("part_side_profile.webp"), "right");
+    assert.equal(inferReferenceViewTag("motor_3view_drawing.png"), "three_view");
+    assert.equal(inferReferenceViewTag("IMG_4821.jpg"), "auto");
+
+    // 3-view / multi-view references switch contact sheet from default iso/under/front/top to true orthographic iso/front/right/top
+    assert.deepEqual(selectCritiqueViews([]), ["iso", "under", "front", "top"]);
+    assert.deepEqual(
+      selectCritiqueViews([{ view: "front" }, { view: "right" }, { view: "top" }]),
+      ["iso", "front", "right", "top"],
+    );
+    assert.deepEqual(selectCritiqueViews([{ view: "left" }]), ["iso", "front", "left", "top"]);
+    assert.deepEqual(selectCritiqueViews([{ view: "three_view" }]), ["iso", "front", "right", "top"]);
+
+    // Prompt dimension parsing + user-lock precedence
+    const parsed = extractPromptDimensions("Build an enclosure 85 x 56 x 28 mm matching the 3-view drawing");
+    assert.deepEqual(parsed, { xMm: 85, yMm: 56, zMm: 28 });
+
+    const merged = mergeDimensionConstraints({ xMm: 90 }, "85 x 56 x 28 mm");
+    assert.ok(merged);
+    assert.equal(merged.source, "user_lock");
+    assert.equal(merged.xMm, 90);
+    assert.equal(merged.yMm, 56);
+    assert.equal(merged.zMm, 28);
+
+    // Deterministic 3-view compliance: catches out-of-tolerance drift and passes within tolerance
+    const passReport = evaluateDimensionCompliance([90.8, 55.2, 28.4], merged);
+    assert.equal(passReport.passed, true);
+    assert.equal(passReport.feedbackLines.length, 0);
+
+    const failReport = evaluateDimensionCompliance([112.0, 56.0, 28.0], merged);
+    assert.equal(failReport.passed, false);
+    assert.equal(failReport.feedbackLines.length, 1);
+    assert.ok(failReport.feedbackLines[0].includes("Width (X)"));
+
+    const ctx = formatMultiViewPromptContext(
+      [
+        { name: "front.png", view: "front" },
+        { name: "top.png", view: "top" },
+      ],
+      merged,
+    );
+    assert.ok(ctx.includes("Orthographic Reconciliation Rule"));
+    assert.ok(ctx.includes("Width X = 90 mm"));
   });
 });

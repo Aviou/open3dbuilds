@@ -6,6 +6,12 @@ import { toAiImagePart, type AiImagePart } from "@/lib/ai/image-part";
 import { sanitizeAiError } from "@/lib/ai/error-sanitize";
 import { REF_ANALYZER_PROMPT } from "@/lib/ai/prompts";
 import { DesignBlueprintSchema } from "@/lib/ai/schemas";
+import {
+  formatMultiViewPromptContext,
+  referenceViewShortLabel,
+  type DimensionConstraints,
+  type ReferenceImageMeta,
+} from "@/lib/vision/view-constraints";
 
 export const maxDuration = 300;
 
@@ -14,6 +20,8 @@ export async function POST(req: Request) {
     const body = (await req.json()) as {
       userPrompt: string;
       referenceImages: string[];
+      referenceImageMeta?: ReferenceImageMeta[];
+      dimensionConstraints?: DimensionConstraints | null;
       customModelId?: string;
       customSupportsVision?: boolean;
     };
@@ -31,13 +39,31 @@ export async function POST(req: Request) {
       return Response.json({ skipped: true, reason: "Configured model does not support vision." });
     }
 
+    const multiViewCtx = formatMultiViewPromptContext(body.referenceImageMeta, body.dimensionConstraints);
     const content: Array<{ type: "text"; text: string } | AiImagePart> = [
       {
         type: "text",
-        text: `User prompt: ${body.userPrompt}\nExtract a structured millimeter DesignBlueprint JSON from the attached reference image(s).`,
+        text: [
+          `User prompt: ${body.userPrompt}`,
+          multiViewCtx,
+          "Extract a structured millimeter DesignBlueprint JSON reconciling all attached reference view(s).",
+        ]
+          .filter(Boolean)
+          .join("\n"),
       },
-      ...body.referenceImages.slice(0, 4).map((img) => toAiImagePart(img)),
     ];
+
+    const imgs = body.referenceImages.slice(0, 4);
+    for (let i = 0; i < imgs.length; i++) {
+      const meta = body.referenceImageMeta?.[i];
+      if (meta?.view && meta.view !== "auto") {
+        content.push({
+          type: "text",
+          text: `[Reference Image #${i + 1} — View: ${referenceViewShortLabel(meta.view)}${meta.name ? `, file: ${meta.name}` : ""}]`,
+        });
+      }
+      content.push(toAiImagePart(imgs[i]));
+    }
 
     const { object } = await generateStructuredObject({
       model: resolved.model,
@@ -48,8 +74,23 @@ export async function POST(req: Request) {
       preferTextJson: shouldPreferTextJson(cfg.baseUrl, resolved.modelId),
     });
 
+    // Deterministically enforce any user-locked orthographic dimensions on the returned blueprint
+    const constraints = body.dimensionConstraints;
+    const blueprint = {
+      ...object,
+      boundingBoxMm: {
+        x: constraints?.xMm ?? object.boundingBoxMm.x,
+        y: constraints?.yMm ?? object.boundingBoxMm.y,
+        z: constraints?.zMm ?? object.boundingBoxMm.z,
+      },
+      scaleConfidence:
+        constraints && (constraints.xMm || constraints.yMm || constraints.zMm)
+          ? ("exact_user_dim" as const)
+          : object.scaleConfidence,
+    };
+
     return Response.json({
-      blueprint: object,
+      blueprint,
       modelUsed: `${resolved.provider}:${resolved.modelId}`,
     });
   } catch (err) {

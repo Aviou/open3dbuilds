@@ -27,6 +27,12 @@ import { useWorkbenchStore, type ChatMessage } from "@/stores/useWorkbenchStore"
 import { pinPillLabel } from "@/lib/ai/pin-context";
 import { submitAiAction } from "@/lib/ai/pending-action";
 import { abortActiveRefinementLoop } from "@/lib/vision/refinement-loop";
+import {
+  inferReferenceViewTag,
+  nextReferenceViewTag,
+  referenceViewShortLabel,
+  type ReferenceImageAttachment,
+} from "@/lib/vision/view-constraints";
 import { IsoLogoMark } from "./IsoLogoMark";
 
 function renderFormattedText(text: string): React.ReactNode {
@@ -184,7 +190,10 @@ export function ChatSidebar() {
   const showToast = useWorkbenchStore((s) => s.showToast);
 
   const [input, setInput] = useState("");
-  const [attachments, setAttachments] = useState<Array<{ name: string; dataUrl: string }>>([]);
+  const [attachments, setAttachments] = useState<ReferenceImageAttachment[]>([]);
+  const [dimLockX, setDimLockX] = useState("");
+  const [dimLockY, setDimLockY] = useState("");
+  const [dimLockZ, setDimLockZ] = useState("");
   const [mobileOpen, setMobileOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const scrollEndRef = useRef<HTMLDivElement>(null);
@@ -207,8 +216,17 @@ export function ChatSidebar() {
     // Re-encoded to <= 1024 px in a canvas first: a raw phone photo would exceed the
     // 4.5 MB serverless request body limit before the model ever saw it.
     const { conditionReferenceImages } = await import("@/lib/vision/downscale-reference");
-    const next = await conditionReferenceImages(files, 3);
-    setAttachments((prev) => [...prev, ...next].slice(0, 3));
+    const next = await conditionReferenceImages(files, 4);
+    const tagged: ReferenceImageAttachment[] = next.map((item) => ({
+      ...item,
+      view: inferReferenceViewTag(item.name),
+    }));
+    setAttachments((prev) => [...prev, ...tagged].slice(0, 4));
+  };
+
+  const parseDim = (raw: string): number | undefined => {
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 2 && n <= 2000 ? n : undefined;
   };
 
   const handleSend = async (promptOverride?: string) => {
@@ -217,6 +235,11 @@ export function ChatSidebar() {
     if (chatBusy) return;
 
     const currentAttachments = [...attachments];
+    const xMm = parseDim(dimLockX);
+    const yMm = parseDim(dimLockY);
+    const zMm = parseDim(dimLockZ);
+    const dimensionLock =
+      xMm !== undefined || yMm !== undefined || zMm !== undefined ? { xMm, yMm, zMm } : undefined;
     const openPinCount = useWorkbenchStore
       .getState()
       .pinNotes.filter((p) => p.status === "open" && p.text.trim()).length;
@@ -224,12 +247,18 @@ export function ChatSidebar() {
       composerAnchorChips.length > 0
         ? composerAnchorChips.map((c) => `[${c.label}]`).join(" ") + " "
         : "";
+    const dimSuffix = dimensionLock
+      ? ` [Target: ${[xMm && `X=${xMm}`, yMm && `Y=${yMm}`, zMm && `Z=${zMm}`].filter(Boolean).join("×")} mm]`
+      : "";
     const pinSuffix = openPinCount > 0 ? ` (with ${openPinCount} 3D pin note${openPinCount === 1 ? "" : "s"})` : "";
     if (!promptOverride) setInput("");
     setAttachments([]);
+    setDimLockX("");
+    setDimLockY("");
+    setDimLockZ("");
     clearComposerAnchorChips();
 
-    const composed = `${anchorPrefix}${text || "Analyze attached reference image"}${pinSuffix}`.trim();
+    const composed = `${anchorPrefix}${text || "Analyze attached reference image"}${dimSuffix}${pinSuffix}`.trim();
 
     addChatMessage({
       role: "user",
@@ -245,6 +274,7 @@ export function ChatSidebar() {
       kind: "chat_message",
       text: text || "Design a 3D printable part matching the reference image",
       attachments: currentAttachments,
+      dimensionLock,
     });
     setTimeout(() => scrollEndRef.current?.scrollIntoView({ behavior: "smooth" }), 80);
   };
@@ -398,12 +428,18 @@ export function ChatSidebar() {
               {msg.attachments && msg.attachments.length > 0 && (
                 <div className="mb-2 flex flex-wrap gap-1.5">
                   {msg.attachments.map((att, idx) => (
-                    <img
-                      key={idx}
-                      src={att.dataUrl}
-                      alt={att.name}
-                      className="h-20 w-20 rounded-lg border border-black/10 object-cover"
-                    />
+                    <div key={idx} className="relative">
+                      <img
+                        src={att.dataUrl}
+                        alt={att.name}
+                        className="h-20 w-20 rounded-lg border border-black/10 object-cover"
+                      />
+                      {att.view && att.view !== "auto" && (
+                        <span className="absolute bottom-1 left-1 rounded bg-[#0b0b0b]/80 px-1 py-px text-[9.5px] font-semibold text-white">
+                          {referenceViewShortLabel(att.view)}
+                        </span>
+                      )}
+                    </div>
                   ))}
                 </div>
               )}
@@ -443,9 +479,11 @@ export function ChatSidebar() {
                       kind: retry.freshBuild ? "home_prompt" : "chat_message",
                       text: retry.prompt,
                       attachments: retry.attachments.map((dataUrl, i) => ({
-                        name: `reference-${i + 1}.png`,
+                        name: retry.referenceImageMeta?.[i]?.name || `reference-${i + 1}.png`,
                         dataUrl,
+                        view: retry.referenceImageMeta?.[i]?.view,
                       })),
+                      dimensionLock: retry.dimensionLock,
                     });
                   }}
                   className="mt-2.5 flex items-center gap-1.5 rounded-xl border border-black/15 bg-[#faf9f5] px-3 py-1.5 text-[12.5px] font-semibold text-[#000000e6] transition hover:border-[#2563eb]/40 hover:bg-[#e7f2fc]/60"
@@ -590,25 +628,83 @@ export function ChatSidebar() {
           </div>
         )}
 
-        {/* Attached Reference Image Previews */}
+        {/* Attached Multi-View Reference Image Previews + Optional 3-View Dimension Locks */}
         {attachments.length > 0 && (
-          <div className="mb-2 flex flex-wrap gap-1.5">
-            {attachments.map((att, idx) => (
-              <div key={idx} className="relative">
-                <img
-                  src={att.dataUrl}
-                  alt={att.name}
-                  className="h-12 w-12 rounded-lg border border-black/15 object-cover"
-                />
-                <button
-                  type="button"
-                  onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
-                  className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-[#0b0b0b] text-white"
-                >
-                  <X className="h-2.5 w-2.5" />
-                </button>
-              </div>
-            ))}
+          <div className="mb-2 space-y-1.5">
+            <div className="flex flex-wrap gap-1.5">
+              {attachments.map((att, idx) => (
+                <div key={idx} className="relative">
+                  <img
+                    src={att.dataUrl}
+                    alt={att.name}
+                    className="h-14 w-14 rounded-lg border border-black/15 object-cover"
+                  />
+                  <button
+                    type="button"
+                    data-testid={`chat-ref-view-${idx}`}
+                    onClick={() =>
+                      setAttachments((prev) =>
+                        prev.map((item, i) =>
+                          i === idx ? { ...item, view: nextReferenceViewTag(item.view) } : item,
+                        ),
+                      )
+                    }
+                    title="Click to cycle orthographic view angle (Front / Right / Top / 3-View)"
+                    className="absolute bottom-0.5 left-0.5 rounded bg-[#0b0b0b]/80 px-1 py-px text-[9px] font-semibold text-white hover:bg-[#2563eb]"
+                  >
+                    {referenceViewShortLabel(att.view)}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                    className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-[#0b0b0b] text-white"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-1 text-[10.5px] text-[#00000080]">
+              <span className="font-medium">Size (mm):</span>
+              <input
+                type="number"
+                min={2}
+                max={2000}
+                step={1}
+                placeholder="W"
+                aria-label="Target width X in mm"
+                data-testid="chat-dim-x"
+                value={dimLockX}
+                onChange={(e) => setDimLockX(e.target.value)}
+                className="h-6 w-[52px] rounded border border-black/15 bg-white px-1 font-mono-num text-[11px] text-[#000000e6] outline-none focus:border-[#257de0]"
+              />
+              <span>×</span>
+              <input
+                type="number"
+                min={2}
+                max={2000}
+                step={1}
+                placeholder="D"
+                aria-label="Target depth Y in mm"
+                data-testid="chat-dim-y"
+                value={dimLockY}
+                onChange={(e) => setDimLockY(e.target.value)}
+                className="h-6 w-[52px] rounded border border-black/15 bg-white px-1 font-mono-num text-[11px] text-[#000000e6] outline-none focus:border-[#257de0]"
+              />
+              <span>×</span>
+              <input
+                type="number"
+                min={2}
+                max={2000}
+                step={1}
+                placeholder="H"
+                aria-label="Target height Z in mm"
+                data-testid="chat-dim-z"
+                value={dimLockZ}
+                onChange={(e) => setDimLockZ(e.target.value)}
+                className="h-6 w-[52px] rounded border border-black/15 bg-white px-1 font-mono-num text-[11px] text-[#000000e6] outline-none focus:border-[#257de0]"
+              />
+            </div>
           </div>
         )}
 

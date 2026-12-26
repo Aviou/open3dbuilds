@@ -9,6 +9,12 @@ import { toAiImagePart, type AiImagePart } from "@/lib/ai/image-part";
 import { sanitizeAiError } from "@/lib/ai/error-sanitize";
 import { CAD_AUTHOR_PROMPT } from "@/lib/ai/prompts";
 import { CadAuthorOutputSchema } from "@/lib/ai/schemas";
+import {
+  formatMultiViewPromptContext,
+  referenceViewShortLabel,
+  type DimensionConstraints,
+  type ReferenceImageMeta,
+} from "@/lib/vision/view-constraints";
 
 export const maxDuration = 300;
 
@@ -34,6 +40,8 @@ export async function POST(req: Request) {
       }>;
       blueprint?: unknown;
       referenceImages?: string[];
+      referenceImageMeta?: ReferenceImageMeta[];
+      dimensionConstraints?: DimensionConstraints | null;
       previousCritique?: unknown;
       /** Live kernel diagnostics & pairwise overlap hits fed back so AI fixes real geometry defects. */
       geometryFeedback?: {
@@ -67,6 +75,7 @@ export async function POST(req: Request) {
         ? `3D Pin Notes (assembly space, Z-up, millimetres — edit ONLY the features at these points, identified by partId, surface point and outward face normal): ${JSON.stringify(body.pinNotes)}`
         : "",
       body.blueprint ? `Reference DesignBlueprint: ${JSON.stringify(body.blueprint)}` : "",
+      formatMultiViewPromptContext(body.referenceImageMeta, body.dimensionConstraints),
       body.previousCritique
         ? `Previous Vision Critic Feedback (FIX ALL CRITICAL/MAJOR DEFECTS): ${JSON.stringify(body.previousCritique)}`
         : "",
@@ -83,8 +92,16 @@ export async function POST(req: Request) {
     ];
 
     if (resolved.supportsVision && body.referenceImages?.length) {
-      for (const img of body.referenceImages.slice(0, 3)) {
-        content.push(toAiImagePart(img));
+      const imgs = body.referenceImages.slice(0, 4);
+      for (let i = 0; i < imgs.length; i++) {
+        const meta = body.referenceImageMeta?.[i];
+        if (meta?.view && meta.view !== "auto") {
+          content.push({
+            type: "text",
+            text: `[Reference Image #${i + 1} — View: ${referenceViewShortLabel(meta.view)}]`,
+          });
+        }
+        content.push(toAiImagePart(imgs[i]));
       }
     }
 

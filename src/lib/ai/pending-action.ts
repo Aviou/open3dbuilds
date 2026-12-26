@@ -26,7 +26,11 @@ export async function executePendingAction(action: PendingPromptAction): Promise
     await runMultimodalRefinementLoop(
       action.text || "Design a 3D printable part matching the reference image",
       action.attachments.map((a) => a.dataUrl),
-      { freshBuild: true },
+      {
+        freshBuild: true,
+        referenceImageMeta: action.attachments.map((a) => ({ name: a.name, view: a.view })),
+        dimensionLock: action.dimensionLock,
+      },
     );
     return;
   }
@@ -37,7 +41,11 @@ export async function executePendingAction(action: PendingPromptAction): Promise
       action.attachments.map((a) => a.dataUrl),
       // Open 3D pins ride along automatically: the model is told the exact millimetre
       // coordinate and face normal of every spot the user pointed at.
-      { pinNotes: useWorkbenchStore.getState().pinNotes },
+      {
+        pinNotes: useWorkbenchStore.getState().pinNotes,
+        referenceImageMeta: action.attachments.map((a) => ({ name: a.name, view: a.view })),
+        dimensionLock: action.dimensionLock,
+      },
     );
     return;
   }

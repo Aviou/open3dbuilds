@@ -25,8 +25,18 @@ import {
 } from "@/lib/vfs/project-store";
 import { DEFAULT_BYOK, byokFingerprint, isByokVerified, type ByokConfig } from "@/lib/ai/byok";
 import type { GeometryFeatureDigest, ImportedModel } from "@/lib/importers/types-public";
+import type {
+  ReferenceImageAttachment,
+  ReferenceImageMeta,
+} from "@/lib/vision/view-constraints";
 
 export type { ByokConfig } from "@/lib/ai/byok";
+
+export interface DimensionLockInput {
+  xMm?: number;
+  yMm?: number;
+  zMm?: number;
+}
 
 /**
  * An AI action the user asked for before a verified API key existed.
@@ -35,8 +45,18 @@ export type { ByokConfig } from "@/lib/ai/byok";
  * opens, and the moment a live `Test & Save` passes the held action runs for real.
  */
 export type PendingPromptAction =
-  | { kind: "home_prompt"; text: string; attachments: Array<{ name: string; dataUrl: string }> }
-  | { kind: "chat_message"; text: string; attachments: Array<{ name: string; dataUrl: string }> }
+  | {
+      kind: "home_prompt";
+      text: string;
+      attachments: ReferenceImageAttachment[];
+      dimensionLock?: DimensionLockInput;
+    }
+  | {
+      kind: "chat_message";
+      text: string;
+      attachments: ReferenceImageAttachment[];
+      dimensionLock?: DimensionLockInput;
+    }
   | { kind: "pin"; pinId: string; text: string };
 
 export type WorkspaceMode = "editor" | "try_it" | "build_it" | "stress_test";
@@ -112,7 +132,7 @@ export interface ChatMessage {
   role: "user" | "assistant" | "system";
   content: string;
   timestamp: string;
-  attachments?: Array<{ name: string; dataUrl: string }>;
+  attachments?: ReferenceImageAttachment[];
   artifactCard?: {
     title: string;
     version: string;
@@ -135,6 +155,8 @@ export interface ChatMessage {
   retryAction?: {
     prompt: string;
     attachments: string[];
+    referenceImageMeta?: ReferenceImageMeta[];
+    dimensionLock?: DimensionLockInput;
     freshBuild?: boolean;
   };
 }
@@ -300,17 +322,29 @@ export interface WorkbenchState {
   chatStatusText: string | null;
   /** Shown in the viewport empty state when a new generation fails before producing geometry. */
   generationError: string | null;
-  lastFailedRequest: { prompt: string; attachments: string[]; freshBuild?: boolean } | null;
+  lastFailedRequest: {
+    prompt: string;
+    attachments: string[];
+    referenceImageMeta?: ReferenceImageMeta[];
+    dimensionLock?: DimensionLockInput;
+    freshBuild?: boolean;
+  } | null;
 
   // Actions
   setMode: (mode: WorkspaceMode) => void;
   goHome: () => void;
   openExample: (id: ShowcaseAssemblyId) => void;
-  startPromptBuild: (prompt: string, attachments?: Array<{ name: string; dataUrl: string }>) => void;
+  startPromptBuild: (prompt: string, attachments?: ReferenceImageAttachment[]) => void;
   clearActiveModelForNewBuild: (title?: string) => void;
   setGenerationError: (
     error: string | null,
-    failedRequest?: { prompt: string; attachments: string[]; freshBuild?: boolean } | null,
+    failedRequest?: {
+      prompt: string;
+      attachments: string[];
+      referenceImageMeta?: ReferenceImageMeta[];
+      dimensionLock?: DimensionLockInput;
+      freshBuild?: boolean;
+    } | null,
   ) => void;
   loadShowcaseAssembly: (id: ShowcaseAssemblyId, opts?: { keepChat?: boolean }) => Promise<void>;
   setCustomAssembly: (spec: CustomAssemblySpec, opts?: { preserveVersions?: boolean }) => void;

@@ -362,9 +362,11 @@ function WorkbenchView() {
                           kind: lastFailedRequest.freshBuild ? "home_prompt" : "chat_message",
                           text: lastFailedRequest.prompt,
                           attachments: lastFailedRequest.attachments.map((dataUrl, i) => ({
-                            name: `reference-${i + 1}.png`,
+                            name: lastFailedRequest.referenceImageMeta?.[i]?.name || `reference-${i + 1}.png`,
                             dataUrl,
+                            view: lastFailedRequest.referenceImageMeta?.[i]?.view,
                           })),
+                          dimensionLock: lastFailedRequest.dimensionLock,
                         });
                       }}
                       className="flex h-8 items-center gap-1.5 rounded-lg bg-[#2563eb] px-3.5 text-[12.5px] font-semibold text-white hover:bg-[#1d4fd7]"

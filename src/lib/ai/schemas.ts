@@ -26,6 +26,13 @@ export const DesignBlueprintSchema = z.object({
     }),
   ),
   distinctiveFeatures: z.array(z.string()),
+  orthographicViews: z
+    .object({
+      frontXZ: z.string().optional().describe("Front (-Y) silhouette, holes, and X×Z proportions"),
+      sideYZ: z.string().optional().describe("Side (±X) silhouette, depth steps, and Y×Z proportions"),
+      topXY: z.string().optional().describe("Top (+Z) footprint, hole pattern, and X×Y layout"),
+    })
+    .optional(),
 });
 
 export type DesignBlueprint = z.infer<typeof DesignBlueprintSchema>;
@@ -51,7 +58,7 @@ export const VisionCritiqueSchema = z.object({
         "pose_alignment",
         "aesthetics",
       ]),
-      viewObservedIn: z.enum(["iso", "under", "front", "top", "section", "exploded"]),
+      viewObservedIn: z.enum(["iso", "under", "front", "top", "right", "left", "back", "section", "exploded"]),
       description: z.string(),
       actionableFix: z.string(),
     }),

@@ -7,6 +7,12 @@ import { toAiImagePart, type AiImagePart } from "@/lib/ai/image-part";
 import { sanitizeAiError } from "@/lib/ai/error-sanitize";
 import { VISION_CRITIC_PROMPT } from "@/lib/ai/prompts";
 import { VisionCritiqueSchema } from "@/lib/ai/schemas";
+import {
+  formatMultiViewPromptContext,
+  referenceViewShortLabel,
+  type DimensionConstraints,
+  type ReferenceImageMeta,
+} from "@/lib/vision/view-constraints";
 
 export const maxDuration = 300;
 
@@ -16,6 +22,9 @@ export async function POST(req: Request) {
       userPrompt: string;
       blueprintJson?: unknown;
       referenceImages?: string[];
+      referenceImageMeta?: ReferenceImageMeta[];
+      dimensionConstraints?: DimensionConstraints | null;
+      critiqueViews?: [string, string, string, string];
       contactSheetPng: string;
       sectionCutPng?: string;
       explodedPng?: string;
@@ -24,6 +33,7 @@ export async function POST(req: Request) {
         partCount: number;
         overhangWarnings: string[];
         collisionWarnings: string[];
+        dimensionCompliance?: string[];
         minWallMm?: number;
       };
       iteration: number;
@@ -44,25 +54,38 @@ export async function POST(req: Request) {
       });
     }
 
+    const [v0, v1, v2, v3] = body.critiqueViews ?? ["iso", "under", "front", "top"];
+    const multiViewCtx = formatMultiViewPromptContext(body.referenceImageMeta, body.dimensionConstraints);
     const content: Array<{ type: "text"; text: string } | AiImagePart> = [
       {
         type: "text",
         text: [
           `Iteration: ${body.iteration}`,
           `User Request: ${body.userPrompt}`,
+          multiViewCtx,
           body.blueprintJson ? `Target Blueprint: ${JSON.stringify(body.blueprintJson)}` : "",
           `Deterministic Geometry Telemetry: ${JSON.stringify(body.geometryMetrics)}`,
-          "Inspect the 4-view contact sheet (top-left: iso, top-right: under, bottom-left: front, bottom-right: top)" +
+          `Inspect the 4-view contact sheet (top-left: ${v0}, top-right: ${v1}, bottom-left: ${v2}, bottom-right: ${v3})` +
             (body.sectionCutPng ? " and the hatched section-cut view." : "."),
         ]
           .filter(Boolean)
           .join("\n"),
       },
-      ...(body.referenceImages ?? []).slice(0, 2).map((img) => toAiImagePart(img)),
-      toAiImagePart(body.contactSheetPng),
-      ...(body.sectionCutPng ? [toAiImagePart(body.sectionCutPng)] : []),
-      ...(body.explodedPng ? [toAiImagePart(body.explodedPng)] : []),
     ];
+
+    const refImgs = (body.referenceImages ?? []).slice(0, 4);
+    for (let i = 0; i < refImgs.length; i++) {
+      const meta = body.referenceImageMeta?.[i];
+      content.push({
+        type: "text",
+        text: `[Reference Image #${i + 1}${meta?.view && meta.view !== "auto" ? ` — View: ${referenceViewShortLabel(meta.view)}` : ""}]`,
+      });
+      content.push(toAiImagePart(refImgs[i]));
+    }
+    content.push({ type: "text", text: `[Rendered 4-View Contact Sheet: ${v0}, ${v1}, ${v2}, ${v3}]` });
+    content.push(toAiImagePart(body.contactSheetPng));
+    if (body.sectionCutPng) content.push(toAiImagePart(body.sectionCutPng));
+    if (body.explodedPng) content.push(toAiImagePart(body.explodedPng));
 
     const { object } = await generateStructuredObject({
       model: resolved.model,
