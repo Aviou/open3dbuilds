@@ -200,7 +200,14 @@ export const CustomAssemblySchema = z.object({
     .max(8)
     .optional()
     .describe("Optional interactive user sliders (e.g. height, width, wallThickness, holeDiameter) referenced by sizeExpr/positionExpr."),
-  primitives: z.array(CustomPrimitiveSchema).min(1).max(64),
+  primitives: z.array(CustomPrimitiveSchema).max(64),
+  replicadCode: z
+    .string()
+    .max(60_000)
+    .optional()
+    .describe(
+      "Optional sandboxed Replicad JS B-Rep script (`function build(p, r)`) for lofts, sweeps, splines, or post-boolean 3D fillets.",
+    ),
 });
 
 export const AssemblyPatchSchema = z.object({

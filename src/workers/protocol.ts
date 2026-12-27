@@ -336,6 +336,12 @@ export interface CustomAssemblySpec {
   description: string;
   primitives: CustomPrimitiveSpec[];
   params?: ParamDef[];
+  /**
+   * Optional sandboxed Replicad (OpenCASCADE) JS script defining `function build(p, r)`.
+   * When present, the CAD Kernel Worker evaluates it directly in OpenCASCADE WASM for
+   * lofts, sweeps, splines, post-boolean 3D fillets, and 100% unified STEP B-Rep export.
+   */
+  replicadCode?: string;
 }
 
 // Printability Worker Protocol

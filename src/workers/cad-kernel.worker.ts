@@ -19,6 +19,7 @@ import {
   type StepImportResponse,
 } from "./protocol";
 import { exportCustomSpecToAnalyticStep, type ReplicadLike } from "@/lib/kernel/exporters/export-step-brep";
+import { executeReplicadCode, exportReplicadCodeToStep } from "@/lib/kernel/replicad-sandbox";
 import {
   ContentAddressedDagCache,
   clonePackedPartForTransfer,
@@ -340,12 +341,14 @@ async function handleStepExport(req: StepExportRequest): Promise<void> {
   try {
     const replicad = await ensureReplicad();
     if (!replicad) throw new Error("OpenCASCADE WASM unavailable.");
-    const { bytes, solidCount, warnings } = await exportCustomSpecToAnalyticStep(
-      replicad,
-      req.customSpec,
-      req.params,
-      req.expectedVolumeMm3,
-    );
+    const { bytes, solidCount, warnings } = req.customSpec.replicadCode
+      ? await exportReplicadCodeToStep(replicad, req.customSpec.replicadCode, req.params)
+      : await exportCustomSpecToAnalyticStep(
+          replicad,
+          req.customSpec,
+          req.params,
+          req.expectedVolumeMm3,
+        );
     const res: StepExportResponse = {
       type: "step_export_result",
       requestId: req.requestId,
@@ -432,14 +435,33 @@ self.onmessage = async (event: MessageEvent<KernelWorkerRequest>) => {
     }
 
     if (resolvedParts.length === 0) {
-      const built = runAssembly(
-        req.assemblyId,
-        req.customSpec ?? null,
-        req.params,
-        req.suppressedFeatures,
-        req.quality,
-        mApi,
-      );
+      let built: {
+        parts: PackedPartMesh[];
+        instances: PartInstance[];
+        diagnostics: KernelBuildResponse["diagnostics"];
+      };
+      if (req.customSpec?.replicadCode) {
+        const replicad = await ensureReplicad();
+        if (!replicad) {
+          throw new Error("OpenCASCADE WASM is required to build Replicad B-Rep scripts.");
+        }
+        built = executeReplicadCode(
+          replicad,
+          req.customSpec.id || "replicad-custom",
+          req.customSpec.replicadCode,
+          req.params,
+          req.quality,
+        );
+      } else {
+        built = runAssembly(
+          req.assemblyId,
+          req.customSpec ?? null,
+          req.params,
+          req.suppressedFeatures,
+          req.quality,
+          mApi,
+        );
+      }
       instances = built.instances;
       diagnostics = built.diagnostics;
 

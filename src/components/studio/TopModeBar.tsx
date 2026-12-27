@@ -9,6 +9,7 @@ import React, { useState } from "react";
 import {
   Activity,
   ChevronDown,
+  Code2,
   FileUp,
   FolderOpen,
   Github,
@@ -34,6 +35,7 @@ import { isByokVerified, byokShortLabel } from "@/lib/ai/byok";
 import { GITHUB_REPO_URL } from "@/lib/links";
 import { IsoLogoMark } from "./IsoLogoMark";
 import { ExportMenu } from "./ExportMenu";
+import { CodeEditorModal } from "./CodeEditorModal";
 
 export function TopModeBar() {
   const mode = useWorkbenchStore((s) => s.mode);
@@ -67,6 +69,7 @@ export function TopModeBar() {
   const [showcaseOpen, setShowcaseOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [mobileModeOpen, setMobileModeOpen] = useState(false);
+  const [codeEditorOpen, setCodeEditorOpen] = useState(false);
   // Bumping this counter opens the Export dropdown; each ExportMenu instance owns its own
   // visibility, so Share drives exactly the one in this bar.
   const [exportOpenSignal, setExportOpenSignal] = useState(0);
@@ -417,6 +420,18 @@ export function TopModeBar() {
           )}
         </button>
 
+        {/* Inline Code Editor (OpenCASCADE Replicad JS B-Rep) */}
+        <button
+          type="button"
+          data-testid="code-editor-btn"
+          onClick={() => setCodeEditorOpen(true)}
+          className="hidden @[980px]:flex h-7 items-center gap-1 rounded-lg px-1.5 text-[12px] font-medium text-[#00000099] hover:bg-black/5 hover:text-[#000000e6]"
+          title="Parametric B-Rep Code (OpenCASCADE / Replicad JS)"
+        >
+          <Code2 className="h-3.5 w-3.5" />
+          <span className="hidden @[1320px]:inline">Code</span>
+        </button>
+
         {/* Inline Import (visible on wide headers >= 1120px) */}
         <button
           type="button"
@@ -590,6 +605,7 @@ export function TopModeBar() {
         {/* Download is ALWAYS visible */}
         <ExportMenu openSignal={exportOpenSignal} />
       </div>
+      <CodeEditorModal open={codeEditorOpen} onClose={() => setCodeEditorOpen(false)} />
     </header>
   );
 }
