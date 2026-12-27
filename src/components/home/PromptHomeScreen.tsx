@@ -569,6 +569,12 @@ export function PromptHomeScreen() {
             </div>
             <nav className="flex items-center gap-4 text-[12.5px] font-medium text-[#16191d99]">
               <a
+                href="/claude-3d-builds-alternative"
+                className="transition hover:text-[#16191d]"
+              >
+                vs Claude 3D Builds
+              </a>
+              <a
                 href={GITHUB_REPO_URL}
                 target="_blank"
                 rel="noopener noreferrer"

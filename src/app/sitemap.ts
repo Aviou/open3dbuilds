@@ -1,14 +1,20 @@
 import type { MetadataRoute } from "next";
 import { SITE_URL } from "@/lib/links";
 
-/** One public route: the prompt-first workbench itself. */
 export default function sitemap(): MetadataRoute.Sitemap {
+  const lastModified = new Date();
   return [
     {
       url: SITE_URL,
-      lastModified: new Date(),
+      lastModified,
       changeFrequency: "weekly",
       priority: 1,
+    },
+    {
+      url: `${SITE_URL}/claude-3d-builds-alternative`,
+      lastModified,
+      changeFrequency: "weekly",
+      priority: 0.9,
     },
   ];
 }

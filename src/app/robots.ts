@@ -2,23 +2,25 @@ import type { MetadataRoute } from "next";
 import { SITE_URL } from "@/lib/links";
 
 /**
- * Crawl policy.
- *
- * The whole app is one public client-rendered route, so everything is open except the API
- * routes — those only ever act on credentials a browser supplies per request and have
- * nothing to index. The AI answer-engine crawlers are named explicitly alongside the search
- * engines because an open-source tool is only useful if it can be found and described.
+ * Crawl policy for traditional search engines and AI answer engines (GEO).
+ * Every public page is open; only stateless BYOK / localhost bridge API routes are excluded.
  */
 export default function robots(): MetadataRoute.Robots {
   const agents = [
     "*",
     "Googlebot",
+    "Google-Extended",
     "Bingbot",
-    "OAI-SearchBot",
+    "Applebot-Extended",
     "GPTBot",
-    "Claude-SearchBot",
+    "OAI-SearchBot",
+    "ChatGPT-User",
     "ClaudeBot",
+    "Claude-SearchBot",
+    "Claude-User",
+    "anthropic-ai",
     "PerplexityBot",
+    "Perplexity-User",
   ];
 
   return {
