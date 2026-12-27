@@ -40,6 +40,12 @@ export interface AnalyzedPart {
   optimalNormal: [number, number, number];
   topNormals: Array<[number, number, number]>;
   supportPillars: SupportPillar[];
+  /** Number of disconnected mesh shells in this part (>1 may indicate floating islands). */
+  componentCount?: number;
+  /** Number of disconnected shells that sit strictly above the build plate (floating). */
+  floatingComponentCount?: number;
+  /** Estimated minimum wall thickness in mm (`null` when unmeasurable — never falsely reported as good). */
+  minWallMm?: number | null;
   warnings: string[];
 }
 
@@ -367,6 +373,120 @@ export function analyzePartInOrientation(
   }
   const isWatertight = triCount >= 12 && openEdges === 0;
 
+  // Connected-component floating island detection over canonical vertices
+  const parent = new Int32Array(nextCanon);
+  for (let i = 0; i < nextCanon; i++) parent[i] = i;
+  const findRoot = (x: number): number => {
+    let r = x;
+    while (parent[r] !== r) r = parent[r];
+    let cur = x;
+    while (parent[cur] !== r) {
+      const nxt = parent[cur];
+      parent[cur] = r;
+      cur = nxt;
+    }
+    return r;
+  };
+  const unionRoot = (a: number, b: number) => {
+    const ra = findRoot(a);
+    const rb = findRoot(b);
+    if (ra !== rb) parent[ra] = rb;
+  };
+  for (let t = 0; t < triCount; t++) {
+    const a = remap[idx[t * 3]];
+    const b = remap[idx[t * 3 + 1]];
+    const c = remap[idx[t * 3 + 2]];
+    unionRoot(a, b);
+    unionRoot(b, c);
+  }
+  const compMinZ = new Map<number, number>();
+  for (let i = 0; i < vCount; i++) {
+    const r = findRoot(remap[i]);
+    const vz = rotPos[i * 3 + 2];
+    const prev = compMinZ.get(r);
+    if (prev === undefined || vz < prev) compMinZ.set(r, vz);
+  }
+  const componentCount = compMinZ.size;
+  let floatingComponentCount = 0;
+  for (const minCompZ of compMinZ.values()) {
+    if (minCompZ - z0 > 0.6) floatingComponentCount++;
+  }
+
+  // Exact Möller–Trumbore inward-normal ray casting for minimum wall thickness estimation
+  // (sampled up to 48 faces against opposite-facing triangles; returns null when unmeasurable).
+  let minWallMm: number | null = null;
+  if (triCount >= 12) {
+    const triData: Array<{
+      ax: number; ay: number; az: number;
+      e1x: number; e1y: number; e1z: number;
+      e2x: number; e2y: number; e2z: number;
+      cx: number; cy: number; cz: number;
+      nx: number; ny: number; nz: number;
+    }> = [];
+    const stride = Math.max(1, Math.floor(triCount / 320));
+    for (let t = 0; t < triCount; t += stride) {
+      const i0 = idx[t * 3] * 3;
+      const i1 = idx[t * 3 + 1] * 3;
+      const i2 = idx[t * 3 + 2] * 3;
+      const ax = rotPos[i0], ay = rotPos[i0 + 1], az = rotPos[i0 + 2];
+      const bx = rotPos[i1], by = rotPos[i1 + 1], bz = rotPos[i1 + 2];
+      const cx = rotPos[i2], cy = rotPos[i2 + 1], cz = rotPos[i2 + 2];
+      const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+      const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+      const nx = e1y * e2z - e1z * e2y;
+      const ny = e1z * e2x - e1x * e2z;
+      const nz = e1x * e2y - e1y * e2x;
+      const l = Math.hypot(nx, ny, nz);
+      if (l < 1e-5) continue;
+      triData.push({
+        ax, ay, az, e1x, e1y, e1z, e2x, e2y, e2z,
+        cx: (ax + bx + cx) / 3,
+        cy: (ay + by + cy) / 3,
+        cz: (az + bz + cz) / 3,
+        nx: nx / l,
+        ny: ny / l,
+        nz: nz / l,
+      });
+    }
+    const sampleStep = Math.max(1, Math.floor(triData.length / 48));
+    let bestThin = Infinity;
+    for (let i = 0; i < triData.length; i += sampleStep) {
+      const a = triData[i];
+      // Cast ray from slightly inside centroid along inward normal (-a.n)
+      const dx = -a.nx, dy = -a.ny, dz = -a.nz;
+      const ox = a.cx + dx * 1e-3, oy = a.cy + dy * 1e-3, oz = a.cz + dz * 1e-3;
+      let nearestOpp = Infinity;
+      for (let j = 0; j < triData.length; j++) {
+        if (i === j) continue;
+        const b = triData[j];
+        // Opposite-facing surface (normal dot < -0.5)
+        if (a.nx * b.nx + a.ny * b.ny + a.nz * b.nz > -0.5) continue;
+        const px = dy * b.e2z - dz * b.e2y;
+        const py = dz * b.e2x - dx * b.e2z;
+        const pz = dx * b.e2y - dy * b.e2x;
+        const det = b.e1x * px + b.e1y * py + b.e1z * pz;
+        if (Math.abs(det) < 1e-7) continue;
+        const invDet = 1 / det;
+        const tx = ox - b.ax, ty = oy - b.ay, tz = oz - b.az;
+        const u = (tx * px + ty * py + tz * pz) * invDet;
+        if (u < -1e-4 || u > 1 + 1e-4) continue;
+        const qx = ty * b.e1z - tz * b.e1y;
+        const qy = tz * b.e1x - tx * b.e1z;
+        const qz = tx * b.e1y - ty * b.e1x;
+        const v = (dx * qx + dy * qy + dz * qz) * invDet;
+        if (v < -1e-4 || u + v > 1 + 1e-4) continue;
+        const tHit = (b.e2x * qx + b.e2y * qy + b.e2z * qz) * invDet;
+        if (tHit > 0.08 && tHit < nearestOpp) {
+          nearestOpp = tHit;
+        }
+      }
+      if (nearestOpp < bestThin) bestThin = nearestOpp;
+    }
+    if (Number.isFinite(bestThin) && bestThin < Math.max(spanX, spanY, spanZ) * 1.1) {
+      minWallMm = Number(bestThin.toFixed(2));
+    }
+  }
+
   // 24-direction 50 mm bridge exemption & 2 mm ledge exemption — tested at the overhang's OWN Z!
   const dirs24: Array<[number, number]> = Array.from({ length: 24 }, (_, k) => {
     const a = (k / 24) * Math.PI * 2;
@@ -456,6 +576,16 @@ export function analyzePartInOrientation(
   if (!isWatertight) {
     warnings.push(`${part.name}: ${openEdges} open edge(s) detected.`);
   }
+  if (floatingComponentCount > 0) {
+    warnings.push(
+      `${part.name}: ${floatingComponentCount} disconnected floating island${floatingComponentCount > 1 ? "s" : ""} sitting above the print bed.`,
+    );
+  }
+  if (minWallMm !== null && minWallMm < 0.85) {
+    warnings.push(
+      `${part.name}: thin wall detected (~${minWallMm.toFixed(2)} mm — below 0.8 mm / 2 perimeters for a 0.4 mm nozzle).`,
+    );
+  }
   if (needsSupport) {
     warnings.push(`${part.name}: ${netOverhangMm2.toFixed(0)} mm² overhang > 60° (auto-supports active).`);
   } else if (bridgedAreaMm2 > 15) {
@@ -479,6 +609,9 @@ export function analyzePartInOrientation(
     optimalNormal,
     topNormals,
     supportPillars: needsSupport ? supportPillars : [],
+    componentCount,
+    floatingComponentCount,
+    minWallMm,
     warnings,
   };
 }
@@ -695,6 +828,38 @@ export function nestOnPlates(
   return { placements, plateCount: Math.max(1, plateIndex) };
 }
 
+/**
+ * Measures tight mating / print-in-place air gaps between distinct printed parts in
+ * assembled space. Flags gaps strictly between `0.01 mm` and `0.25 mm` as likely to fuse on
+ * an FDM printer (ideal movable clearance is `0.25–0.45 mm`).
+ */
+export function checkPartClearances(
+  parts: PrintCheckRequest["parts"],
+): Array<{ partA: string; partB: string; gapMm: number; warning: string }> {
+  const results: Array<{ partA: string; partB: string; gapMm: number; warning: string }> = [];
+  const printable = parts.filter((p) => (p.process ?? "print") === "print");
+  for (let i = 0; i < printable.length; i++) {
+    for (let j = i + 1; j < printable.length; j++) {
+      const a = printable[i];
+      const b = printable[j];
+      const gx = Math.max(0, a.bbox[0] - b.bbox[3], b.bbox[0] - a.bbox[3]);
+      const gy = Math.max(0, a.bbox[1] - b.bbox[4], b.bbox[1] - a.bbox[4]);
+      const gz = Math.max(0, a.bbox[2] - b.bbox[5], b.bbox[2] - a.bbox[5]);
+      const bboxGap = Math.hypot(gx, gy, gz);
+      if (bboxGap > 0.01 && bboxGap < 0.25) {
+        const rounded = Number(bboxGap.toFixed(2));
+        results.push({
+          partA: a.name,
+          partB: b.name,
+          gapMm: rounded,
+          warning: `Tight FDM clearance (${rounded} mm) between "${a.name}" and "${b.name}" — risk of fusing (< 0.25 mm).`,
+        });
+      }
+    }
+  }
+  return results;
+}
+
 export function analyzePrintCheck(req: PrintCheckRequest): PrintCheckResponse {
   const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
   const printable = req.parts.filter((p) => (p.process ?? "print") === "print");
@@ -707,7 +872,8 @@ export function analyzePrintCheck(req: PrintCheckRequest): PrintCheckResponse {
     req.excludeZones ?? [],
   );
   const overallWatertight = analyzed.every((a) => a.isWatertight);
-  const warnings = placements.flatMap((p) => p.warnings);
+  const clearanceWarnings = checkPartClearances(printable).map((c) => c.warning);
+  const warnings = [...placements.flatMap((p) => p.warnings), ...clearanceWarnings];
 
   return {
     type: "analyze_result",

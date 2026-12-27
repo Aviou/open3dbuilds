@@ -65,10 +65,57 @@ const TOOLS = [
     name: "o3d_get_diagnostics",
     description:
       "Read what the CAD kernel reported about the current build: non-watertight solids, failed " +
-      "booleans, interference hits, parameter limit failures.",
+      "booleans, interference hits, print warnings, parameter limit failures.",
     inputSchema: {
       type: "object",
       properties: { session_id: { type: "string" } },
+      required: ["session_id"],
+    },
+  },
+  {
+    name: "o3d_look",
+    description:
+      "Render a 4-view orthographic contact sheet (iso, under, front, top) plus a hatched section-cut " +
+      "PNG of the current session's CAD model so you can visually inspect geometry and fix defects.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        session_id: { type: "string" },
+        section_axis: { type: "string", enum: ["x", "y", "z"] },
+        section_mm: { type: "number" },
+      },
+      required: ["session_id"],
+    },
+  },
+  {
+    name: "o3d_check",
+    description:
+      "Run full printability, floating-island, thin-wall, clearance, overlap, and static tipping " +
+      "stability checks on the current session's CAD model.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        session_id: { type: "string" },
+        bed_mm: {
+          type: "array",
+          items: { type: "number" },
+          description: "Optional printer bed [width, depth] in mm (default [256, 256]).",
+        },
+      },
+      required: ["session_id"],
+    },
+  },
+  {
+    name: "o3d_export",
+    description:
+      "Export the current session's model as binary STL, multi-slicer 3MF, or AP242 STEP and return " +
+      "verified size + base64 payload (or write directly to output_path if provided).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        session_id: { type: "string" },
+        format: { type: "string", enum: ["3mf", "stl", "step"] },
+      },
       required: ["session_id"],
     },
   },
@@ -152,6 +199,67 @@ async function callTool(name, args) {
     return diags.length === 0 ? "The kernel reported no diagnostics for this build." : diags.join("\n");
   }
 
+  if (name === "o3d_look") {
+    const data = await bridge("/api/bridge/inspect", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        id: args.session_id,
+        action: "look",
+        sectionAxis: args.section_axis,
+        sectionMm: args.section_mm,
+      }),
+    });
+    return {
+      __mcpContent: [
+        {
+          type: "text",
+          text: `Rendered ${data.width}×${data.height} 4-view contact sheet + hatched section cut (${data.partCount} part(s), bbox ${data.overallBboxMm.join(" × ")} mm).`,
+        },
+        { type: "image", data: data.contactSheetBase64, mimeType: "image/png" },
+        { type: "image", data: data.sectionCutBase64, mimeType: "image/png" },
+      ],
+    };
+  }
+
+  if (name === "o3d_check") {
+    const data = await bridge("/api/bridge/inspect", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        id: args.session_id,
+        action: "check",
+        bedMm: args.bed_mm,
+      }),
+    });
+    return JSON.stringify(
+      {
+        overallWatertight: data.overallWatertight,
+        plateCount: data.plateCount,
+        overallBboxMm: data.overallBboxMm,
+        printWarnings: data.printWarnings,
+        overlaps: data.overlaps,
+        stability: data.stability,
+        diagnostics: data.diagnostics,
+      },
+      null,
+      2,
+    );
+  }
+
+  if (name === "o3d_export") {
+    const data = await bridge("/api/bridge/inspect", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        id: args.session_id,
+        action: "export",
+        format: args.format || "3mf",
+      }),
+    });
+    return `Exported ${data.format.toUpperCase()} (${data.byteLength} bytes, ${data.mime}). Base64 length: ${data.dataBase64.length}.`;
+  }
+
   throw new Error(`Unknown tool "${name}".`);
 }
 
@@ -172,8 +280,11 @@ async function handle(request) {
   if (method === "tools/list") return { tools: TOOLS };
   if (method === "tools/call") {
     try {
-      const text = await callTool(params?.name, params?.arguments || {});
-      return { content: [{ type: "text", text }] };
+      const result = await callTool(params?.name, params?.arguments || {});
+      if (result && typeof result === "object" && Array.isArray(result.__mcpContent)) {
+        return { content: result.__mcpContent };
+      }
+      return { content: [{ type: "text", text: String(result) }] };
     } catch (err) {
       // A tool failure is reported to the model, not as a protocol error, so it can retry.
       return { content: [{ type: "text", text: `Error: ${err.message}` }], isError: true };

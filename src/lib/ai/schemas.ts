@@ -203,10 +203,43 @@ export const CustomAssemblySchema = z.object({
   primitives: z.array(CustomPrimitiveSchema).min(1).max(64),
 });
 
+export const AssemblyPatchSchema = z.object({
+  title: z.string().optional(),
+  description: z.string().optional(),
+  add: z.array(CustomPrimitiveSchema).max(24).optional(),
+  update: z
+    .array(
+      CustomPrimitiveSchema.partial().extend({
+        id: z.string(),
+      }),
+    )
+    .max(32)
+    .optional(),
+  remove: z.array(z.string()).max(32).optional(),
+});
+
+export const ClarifyingQuestionSchema = z.object({
+  id: z.string(),
+  question: z.string(),
+  options: z
+    .array(
+      z.object({
+        id: z.string(),
+        label: z.string(),
+        isGuess: z.boolean().optional(),
+        paramPatch: z.record(z.string(), z.number()).optional(),
+      }),
+    )
+    .min(2)
+    .max(4),
+});
+
 export const CadAuthorOutputSchema = z.object({
   summary: z.string(),
   changeTitle: z.string(),
   changeReason: z.string(),
   paramUpdates: z.record(z.string(), z.number()).optional(),
   customAssembly: CustomAssemblySchema.optional(),
+  assemblyPatch: AssemblyPatchSchema.optional(),
+  clarifyingQuestions: z.array(ClarifyingQuestionSchema).max(3).optional(),
 });

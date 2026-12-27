@@ -50,6 +50,8 @@ export async function POST(req: Request) {
         diagnostics?: string[];
         overlaps?: Array<{ bodyA: string; bodyB: string; depthMm: number; atMm: [number, number, number]; message: string }>;
       };
+      /** Recent user/assistant conversation turns for multi-turn continuity. */
+      conversationHistory?: Array<{ role: "user" | "assistant"; content: string }>;
       iteration?: number;
       customModelId?: string;
       customSupportsVision?: boolean;
@@ -68,8 +70,11 @@ export async function POST(req: Request) {
         : "",
       `User Request: ${body.userPrompt}`,
       `Current Assembly ID: ${body.assemblyId}`,
+      body.conversationHistory && body.conversationHistory.length > 0
+        ? `Recent Conversation History:\n${body.conversationHistory.slice(-8).map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.content.slice(0, 400)}`).join("\n")}`
+        : "",
       body.currentCustomAssembly
-        ? `Current Custom Assembly (modify these primitives directly and return the full updated customAssembly): ${JSON.stringify(body.currentCustomAssembly)}`
+        ? `Current Custom Assembly (for targeted/pin edits, prefer returning a surgical \`assemblyPatch\` with { add, update, remove } so untouched primitives stay exact; for major redesigns return the full \`customAssembly\`): ${JSON.stringify(body.currentCustomAssembly)}`
         : "",
       body.importDigests && body.importDigests.length > 0
         ? `Imported Mesh Feature Digest (use these measured dimensions as baseline): ${JSON.stringify(body.importDigests)}`

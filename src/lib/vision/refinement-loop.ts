@@ -7,7 +7,9 @@ import type { PinNote } from "@/stores/useWorkbenchStore";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import { buildByokHeaders } from "@/lib/ai/byok";
 import { sanitizeAiError } from "@/lib/ai/error-sanitize";
+import { applyAssemblyPatch, type AssemblyPatch } from "@/lib/ai/patch-assembly";
 import { pinsForApi, serializeOpenPins } from "@/lib/ai/pin-context";
+import { analyzeStaticTipping } from "@/lib/physics/tip-analysis";
 import { getCadKernelSupervisor } from "@/lib/kernel/supervisor";
 import {
   render4ViewContactSheetPng,
@@ -158,6 +160,37 @@ class AiRequestError extends Error {
 const EXPLICIT_NEW_BUILD_RE =
   /\b(start over|from scratch|brand new|new build|new model|new design|create a new|build a new|design a new|make a new|instead (make|build|create|design)|replace (it|this) with a|forget this)\b|重新做一个|另做一个|新建一个|从头做一个|换成新的/i;
 
+const PURE_QA_RE =
+  /^\s*(what|why|how|which|is this|is the|will this|will it|does this|can this|explain|tell me|check if|estimate|how much|how many|how thick|how tall|how wide)\b|^(什么|为什么|怎么|多少|壁厚|间隙|能不能|是否|打印时间|耗材|解释)/i;
+const EDIT_VERB_RE =
+  /\b(add|remove|delete|cut|make|change|increase|decrease|widen|narrow|raise|lower|thicken|resize|fillet|chamfer|hollow|shell|move|rotate|scale|replace|fix|create|build|design|adjust|set|turn|convert|extrude|modify|update)\b|加一个|加粗|加厚|加高|改大|改小|放大|缩小|切|挖|删除|去掉|修改|调整|做一个|设计一个/i;
+
+/**
+ * Classifies whether a user message is a read-only engineering Q&A turn (routed to `/api/chat`
+ * without triggering a CAD rebuild), an iterative edit to the active model, or a brand-new build.
+ */
+export function classifyChatMode(
+  userPrompt: string,
+  hasCurrentModel: boolean,
+  opts?: { freshBuild?: boolean; hasPins?: boolean; hasAttachments?: boolean },
+): "qa" | "edit" | "new" {
+  const base = classifyPromptIntent(userPrompt, hasCurrentModel, {
+    freshBuild: opts?.freshBuild,
+    hasPins: opts?.hasPins,
+  });
+  if (base === "new") return "new";
+  if (
+    hasCurrentModel &&
+    !opts?.hasPins &&
+    !opts?.hasAttachments &&
+    PURE_QA_RE.test(userPrompt) &&
+    !EDIT_VERB_RE.test(userPrompt)
+  ) {
+    return "qa";
+  }
+  return "edit";
+}
+
 /** Classifies whether a user message intends to start a fresh object or edit the active model. */
 export function classifyPromptIntent(
   userPrompt: string,
@@ -289,10 +322,85 @@ export async function runMultimodalRefinementLoop(
   const hasCurrentModel =
     st.parts.length > 0 || Boolean(st.customSpec) || Boolean(st.importedModel) || st.assemblyId !== "custom";
   const hasPins = openPins.length > 0;
-  const looksLikeNewObject = classifyPromptIntent(userPrompt, hasCurrentModel, {
+
+  // Auto-commit any unsaved slider tweaks before running an AI turn so the model on screen is preserved
+  if (st.hasUnsavedDraft && st.parts.length > 0) {
+    st.commitUnsavedDraft("Auto-saved manual slider tweaks before AI turn");
+  }
+
+  const chatMode = classifyChatMode(userPrompt, hasCurrentModel, {
     freshBuild: opts?.freshBuild,
     hasPins,
-  }) === "new";
+    hasAttachments: referenceImages.length > 0,
+  });
+
+  // Collect recent conversation turns for multi-turn continuity across both /api/chat and /api/cad-author
+  const conversationHistory = st.chatMessages
+    .filter((m) => m.role === "user" || m.role === "assistant")
+    .slice(-8)
+    .map((m) => ({ role: m.role as "user" | "assistant", content: m.content }));
+
+  // Fast read-only engineering Q&A path -> streams /api/chat directly without triggering a CAD rebuild
+  if (chatMode === "qa") {
+    st.setChatBusy(true, "Answering engineering question...");
+    try {
+      const tipping = st.parts.length > 0 ? analyzeStaticTipping(st.parts, st.instances) : null;
+      const projectContext = {
+        title: st.projectTitle,
+        assemblyId: st.assemblyId,
+        partCount: st.instances.length,
+        totalMassGrams: st.totalMassGrams,
+        overallBboxMm: [
+          Number((st.overallBbox[3] - st.overallBbox[0]).toFixed(1)),
+          Number((st.overallBbox[4] - st.overallBbox[1]).toFixed(1)),
+          Number((st.overallBbox[5] - st.overallBbox[2]).toFixed(1)),
+        ],
+        params: st.params,
+        diagnostics: st.diagnostics.map((d) => d.message),
+        printWarnings: st.printWarnings,
+        overlapHits: st.overlapHits.map((h) => h.message),
+        stability: tipping?.summary,
+      };
+      const chatRes = await fetch("/api/chat", {
+        method: "POST",
+        headers,
+        signal,
+        body: JSON.stringify({
+          messages: [...conversationHistory, { role: "user", content: userPrompt }],
+          projectContext,
+          pinNotes: pinPayload,
+          customModelId: byok.modelId,
+          customSupportsVision: byok.supportsVision,
+        }),
+      });
+      if (!chatRes.ok) {
+        const errJson = (await chatRes.json().catch(() => ({}))) as { error?: string };
+        throw new AiRequestError(
+          sanitizeAiError(errJson.error || `Chat returned HTTP ${chatRes.status}`, "Chat request failed"),
+          chatRes.status,
+        );
+      }
+      const replyText = (await chatRes.text()).trim();
+      useWorkbenchStore.getState().addChatMessage({
+        role: "assistant",
+        content: replyText || "No response received.",
+      });
+    } catch (err) {
+      if (!signal.aborted && !isAbortError(err)) {
+        const message = sanitizeAiError(err, "Chat request failed");
+        useWorkbenchStore.getState().addChatMessage({
+          role: "assistant",
+          content: `Could not answer right now: ${message}`,
+        });
+      }
+    } finally {
+      if (activeAbortController === abortController) activeAbortController = null;
+      useWorkbenchStore.getState().setChatBusy(false, null);
+    }
+    return;
+  }
+
+  const looksLikeNewObject = chatMode === "new";
 
   // Snapshot the pre-edit workbench state so clicking Stop mid-stream NEVER leaves a partial/broken model
   const preLoopSnapshot =
@@ -539,6 +647,7 @@ export async function runMultimodalRefinementLoop(
           dimensionConstraints,
           previousCritique: lastCritique,
           geometryFeedback,
+          conversationHistory,
           iteration: round,
           customModelId: byok.modelId,
           customSupportsVision: byok.supportsVision,
@@ -562,6 +671,12 @@ export async function runMultimodalRefinementLoop(
         changeReason: string;
         paramUpdates?: Record<string, number>;
         customAssembly?: CustomAssemblySpec;
+        assemblyPatch?: AssemblyPatch;
+        clarifyingQuestions?: Array<{
+          id: string;
+          question: string;
+          options: Array<{ id: string; label: string; isGuess?: boolean; paramPatch?: Record<string, number> }>;
+        }>;
         modelUsed?: string;
       };
 
@@ -715,11 +830,55 @@ export async function runMultimodalRefinementLoop(
         );
       }
 
-      const nextCustomJson = authorData.customAssembly ? JSON.stringify(authorData.customAssembly) : null;
+      // Apply surgical JSON patch if CAD Author returned `assemblyPatch` instead of a full rewrite
+      let resolvedCustomAssembly: CustomAssemblySpec | undefined = authorData.customAssembly;
+      if (!resolvedCustomAssembly && authorData.assemblyPatch && currentState.customSpec) {
+        const patched = applyAssemblyPatch(currentState.customSpec, authorData.assemblyPatch);
+        if (patched.appliedCount > 0) {
+          resolvedCustomAssembly = patched.spec;
+        }
+      }
+
+      // Preserve user-tweaked slider values across AI rebuilds whenever a parameter key & range
+      // remained unchanged and the AI did not explicitly override it in `paramUpdates`.
+      if (resolvedCustomAssembly?.params && !isFreshBuildRound1) {
+        const userEdited = currentState.userEditedParams;
+        const explicitUpdates = authorData.paramUpdates ?? {};
+        resolvedCustomAssembly = {
+          ...resolvedCustomAssembly,
+          params: resolvedCustomAssembly.params.map((pDef) => {
+            if (
+              userEdited[pDef.key] &&
+              explicitUpdates[pDef.key] === undefined &&
+              typeof prevParams[pDef.key] === "number" &&
+              prevParams[pDef.key] >= pDef.min &&
+              prevParams[pDef.key] <= pDef.max
+            ) {
+              return { ...pDef, value: prevParams[pDef.key] };
+            }
+            return pDef;
+          }),
+        };
+      }
+
+      // Surface any LLM-generated non-blocking clarifying questions right in chat
+      if (round === 1 && authorData.clarifyingQuestions && authorData.clarifyingQuestions.length > 0) {
+        useWorkbenchStore.getState().addChatMessage({
+          role: "assistant",
+          content: "A couple of quick defaults you can refine while inspecting the model:",
+          questions: authorData.clarifyingQuestions.map((q) => ({
+            ...q,
+            selectedOptionId: q.options.find((o) => o.isGuess)?.id ?? q.options[0]?.id,
+          })),
+          questionsSubmitted: false,
+        });
+      }
+
+      const nextCustomJson = resolvedCustomAssembly ? JSON.stringify(resolvedCustomAssembly) : null;
       // On round 1 of a fresh build, ANY returned customAssembly is a genuine new build even if
       // it matches the coarse Fast Sketch preview (so v1 card + vision critique always run!).
       const customChanged = Boolean(
-        authorData.customAssembly && (isFreshBuildRound1 || nextCustomJson !== prevCustomSpecJson),
+        resolvedCustomAssembly && (isFreshBuildRound1 || nextCustomJson !== prevCustomSpecJson),
       );
       const paramUpdates = authorData.paramUpdates ?? {};
       const paramsChanged = Object.entries(paramUpdates).some(
@@ -775,10 +934,10 @@ export async function runMultimodalRefinementLoop(
 
       if (signal.aborted) break;
 
-      if (customChanged && authorData.customAssembly) {
+      if (customChanged && resolvedCustomAssembly) {
         useWorkbenchStore
           .getState()
-          .setCustomAssembly(authorData.customAssembly, { preserveVersions: hadExistingVersion || round > 1 });
+          .setCustomAssembly(resolvedCustomAssembly, { preserveVersions: hadExistingVersion || round > 1 });
       } else if (paramsChanged) {
         useWorkbenchStore.getState().patchParams(paramUpdates);
       }

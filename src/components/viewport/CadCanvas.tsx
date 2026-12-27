@@ -22,6 +22,7 @@ import { AdaptiveQualityGovernor } from "./AdaptiveQualityGovernor";
 import { SectionStencilCap } from "./SectionStencilCap";
 import { CrispEdgesLayer } from "./CrispEdgesLayer";
 import { MeasureOverlay, snapMeasureHit } from "./MeasureOverlay";
+import { classifyPickedMeshFeature } from "@/lib/viewport/mesh-features";
 import { AgentCursor3D, ViewportModeBanner } from "./AgentCursorOverlay";
 import { PinAnnotatorOverlay } from "./PinAnnotatorOverlay";
 import { SHOWCASE_ASSEMBLIES } from "@/lib/kernel/showcase-assemblies";
@@ -851,13 +852,23 @@ function CadAssemblyGroup({
       // The face normal arrives in the part's local frame; rotate it into assembly space so
       // the agent is told which side of the wall the user actually pointed at.
       const worldNormal = new THREE.Vector3(0, 0, 1);
+      const localNormal: [number, number, number] = e.face
+        ? [e.face.normal.x, e.face.normal.y, e.face.normal.z]
+        : [0, 0, 1];
+      const invMat = new THREE.Matrix4().fromArray(inst.matrix16).invert();
+      const localPt = e.point.clone().applyMatrix4(invMat);
+      const feature = classifyPickedMeshFeature(
+        part,
+        [localPt.x, localPt.y, localPt.z],
+        localNormal,
+      );
       if (e.face) {
         const normalMat = new THREE.Matrix3().getNormalMatrix(new THREE.Matrix4().fromArray(inst.matrix16));
         worldNormal.copy(e.face.normal).applyMatrix3(normalMat).normalize();
       }
       addPinNote({
         partId: part.partId,
-        partLabel: inst.name,
+        partLabel: feature.label ? `${inst.name} · ${feature.label}` : inst.name,
         point: [
           Number(e.point.x.toFixed(2)),
           Number(e.point.y.toFixed(2)),
@@ -895,6 +906,16 @@ function CadAssemblyGroup({
     // drops an anchor chip into the composer so the next typed message carries the point.
     if (activeTool === "change" || activeTool === "comment") {
       const worldNormal = new THREE.Vector3(0, 0, 1);
+      const localNormal: [number, number, number] = e.face
+        ? [e.face.normal.x, e.face.normal.y, e.face.normal.z]
+        : [0, 0, 1];
+      const invMat = new THREE.Matrix4().fromArray(inst.matrix16).invert();
+      const localPt = e.point.clone().applyMatrix4(invMat);
+      const feature = classifyPickedMeshFeature(
+        part,
+        [localPt.x, localPt.y, localPt.z],
+        localNormal,
+      );
       if (e.face) {
         const normalMat = new THREE.Matrix3().getNormalMatrix(new THREE.Matrix4().fromArray(inst.matrix16));
         worldNormal.copy(e.face.normal).applyMatrix3(normalMat).normalize();
@@ -904,9 +925,10 @@ function CadAssemblyGroup({
         Number(e.point.y.toFixed(2)),
         Number(e.point.z.toFixed(2)),
       ];
+      const semanticLabel = feature.label ? `${inst.name} · ${feature.label}` : inst.name;
       addPinNote({
         partId: part.partId,
-        partLabel: inst.name,
+        partLabel: semanticLabel,
         point: posMm,
         normal: [
           Number(worldNormal.x.toFixed(3)),
@@ -916,7 +938,7 @@ function CadAssemblyGroup({
         text: "",
       });
       if (activeTool === "change") {
-        addComposerAnchorChip(inst.name, posMm);
+        addComposerAnchorChip(semanticLabel, posMm);
       }
       return;
     }

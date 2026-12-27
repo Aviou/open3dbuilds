@@ -25,6 +25,7 @@ import {
   VolumeX,
 } from "lucide-react";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
+import { analyzeStaticTipping } from "@/lib/physics/tip-analysis";
 import { SHOWCASE_ASSEMBLIES } from "@/lib/kernel/showcase-assemblies";
 import { CUSTOM_TRY_IT_SCENES } from "@/lib/kernel/custom-metadata";
 import { getTactileCadMaterial } from "@/lib/assets/material-cache";
@@ -992,8 +993,15 @@ export function TryItOverlayUI() {
   const tryItSliderValue = useWorkbenchStore((s) => s.tryItSliderValue);
   const setTryItSliderValue = useWorkbenchStore((s) => s.setTryItSliderValue);
   const tryItReadoutText = useWorkbenchStore((s) => s.tryItReadoutText);
+  const parts = useWorkbenchStore((s) => s.parts);
+  const instances = useWorkbenchStore((s) => s.instances);
   const setMode = useWorkbenchStore((s) => s.setMode);
   const setActiveTool = useWorkbenchStore((s) => s.setActiveTool);
+
+  const staticTipReport = useMemo(
+    () => (mode === "try_it" && parts.length > 0 ? analyzeStaticTipping(parts, instances) : null),
+    [mode, parts, instances],
+  );
 
   if (mode !== "try_it") return null;
 
@@ -1002,14 +1010,21 @@ export function TryItOverlayUI() {
 
   return (
     <>
-      {/* Top-Left Live 6-DOF Physics Telemetry Pill */}
+      {/* Top-Left Live 6-DOF Physics & Static Tipping Telemetry Pill */}
       <div
         data-testid="try-it-readout"
-        className="o3d-capsule pointer-events-auto absolute left-2 sm:left-3 top-14 md:top-3 z-20 flex max-w-[calc(100%-16px)] md:max-w-[52%] items-center gap-2 px-3 py-1.5 text-[11.5px] sm:text-[12px]"
+        className="o3d-capsule pointer-events-auto absolute left-2 sm:left-3 top-14 md:top-3 z-20 flex max-w-[calc(100%-16px)] md:max-w-[58%] flex-col gap-0.5 px-3 py-1.5 text-[11.5px] sm:text-[12px]"
       >
-        <CheckCircle2 className="h-3.5 w-3.5 text-[#10a122]" />
-        <span className="font-semibold text-[#000000e6]">{activeScene.title}:</span>
-        <span className="font-mono-num text-[#000000bb]">{tryItReadoutText}</span>
+        <div className="flex items-center gap-2">
+          <CheckCircle2 className={`h-3.5 w-3.5 shrink-0 ${staticTipReport && !staticTipReport.standsOnItsOwn ? "text-[#dc2626]" : "text-[#10a122]"}`} />
+          <span className="font-semibold text-[#000000e6]">{activeScene.title}:</span>
+          <span className="font-mono-num text-[#000000bb]">{tryItReadoutText}</span>
+        </div>
+        {staticTipReport && (
+          <div className="pl-5 text-[11px] font-mono-num text-[#00000080]">
+            {staticTipReport.summary}
+          </div>
+        )}
       </div>
 
       {/* Bottom Scenario Bar with Drop/Throw Test + Reset */}

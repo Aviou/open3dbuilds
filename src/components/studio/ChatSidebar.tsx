@@ -195,8 +195,22 @@ export function ChatSidebar() {
   const [dimLockY, setDimLockY] = useState("");
   const [dimLockZ, setDimLockZ] = useState("");
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [queuedMessages, setQueuedMessages] = useState<string[]>([]);
+  const prevBusyRef = useRef(chatBusy);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const scrollEndRef = useRef<HTMLDivElement>(null);
+
+  // Auto-dispatch queued type-ahead messages when the current AI turn finishes cleanly
+  useEffect(() => {
+    const wasBusy = prevBusyRef.current;
+    prevBusyRef.current = chatBusy;
+    if (wasBusy && !chatBusy && queuedMessages.length > 0) {
+      const combined = queuedMessages.join("\n");
+      setQueuedMessages([]);
+      void handleSend(combined);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatBusy]);
 
   useEffect(() => {
     if (composerPrefill) {
@@ -232,7 +246,14 @@ export function ChatSidebar() {
   const handleSend = async (promptOverride?: string) => {
     const text = (promptOverride ?? input).trim();
     if (!text && attachments.length === 0) return;
-    if (chatBusy) return;
+    if (chatBusy) {
+      // Type-ahead queue: let the user keep writing while the AI works
+      if (text) {
+        setQueuedMessages((prev) => [...prev, text]);
+        if (!promptOverride) setInput("");
+      }
+      return;
+    }
 
     const currentAttachments = [...attachments];
     const xMm = parseDim(dimLockX);
@@ -726,6 +747,21 @@ export function ChatSidebar() {
             <ImagePlus className="h-4 w-4" />
           </button>
 
+          {queuedMessages.length > 0 && (
+            <div className="mb-1.5 flex items-center justify-between rounded-lg border border-[#257de0]/25 bg-[#e7f2fc]/60 px-2.5 py-1 text-[11.5px] text-[#1757ac]">
+              <span className="truncate">
+                Queued ({queuedMessages.length}): “{queuedMessages[queuedMessages.length - 1]}” — sends next
+              </span>
+              <button
+                type="button"
+                onClick={() => setQueuedMessages([])}
+                className="ml-2 shrink-0 text-[11px] font-medium underline"
+              >
+                Clear
+              </button>
+            </div>
+          )}
+
           <textarea
             rows={1}
             value={input}
@@ -736,20 +772,36 @@ export function ChatSidebar() {
                 void handleSend();
               }
             }}
-            placeholder="Describe a change or a new 3D build..."
+            placeholder={
+              chatBusy
+                ? "Type next instruction (queues until current turn finishes)..."
+                : "Describe a change, ask a question, or start a new build..."
+            }
             className="max-h-28 min-h-[32px] flex-1 resize-none bg-transparent py-1.5 text-[13.5px] leading-snug text-[#000000e6] outline-none placeholder:text-[#00000055]"
           />
 
           {chatBusy ? (
-            <button
-              type="button"
-              data-testid="chat-stop-btn"
-              onClick={() => abortActiveRefinementLoop()}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#0b0b0b] text-white hover:bg-[#2a2a2a]"
-              title="Stop generation"
-            >
-              <Square className="h-3 w-3 fill-current" />
-            </button>
+            <div className="flex items-center gap-1">
+              {input.trim() && (
+                <button
+                  type="button"
+                  onClick={() => void handleSend()}
+                  className="flex h-8 shrink-0 items-center justify-center rounded-full bg-[#257de0] px-2.5 text-[11px] font-semibold text-white hover:bg-[#1e6bc4]"
+                  title="Queue message for after current turn"
+                >
+                  Queue
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="chat-stop-btn"
+                onClick={() => abortActiveRefinementLoop()}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#0b0b0b] text-white hover:bg-[#2a2a2a]"
+                title="Stop generation"
+              >
+                <Square className="h-3 w-3 fill-current" />
+              </button>
+            </div>
           ) : (
             <button
               type="button"
