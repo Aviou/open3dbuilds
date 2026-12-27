@@ -115,12 +115,13 @@ pnpm start            # 启动生产构建
 
 ## 2. BYOK AI 配置（18 家服务商）
 
-<img src="docs/media/api-key-modal.webp" width="760" alt="API Key 弹窗，包含服务商选择、密钥输入、模型 ID 和「Test & Save」按钮">
+<img src="docs/media/api-key-modal.webp" width="760" alt="API Key 弹窗，顶部是 DeepSeek、OpenAI、Gemini、Qwen、OpenRouter、Ollama、Anthropic 的一键预设，下面是服务商选择、密钥输入、模型 ID 和「Test &amp; Save」按钮">
 
 点右上角的 **API Key**，或者直接输入提示词——任何需要模型的操作都会先弹出这个窗口，把你的请求暂存住，等密钥
 测试通过的那一刻立即执行。
 
-1. 从列表里选一家服务商。
+1. 选一家服务商——顶部的快捷标签覆盖常用的几家，下拉框里是全部 18 家。密钥格式、模型 ID 和 Base URL
+   都会跟着切换；弹窗打开时显示的 Anthropic 默认值只是其中一个预设，不是限制。
 2. 粘贴 API Key，需要的话改一下模型 ID。
 3. 点 **Test & Save**。open3dbuilds 会向该端点发一次最小的真实请求，并显示往返延迟：`Connected · 184 ms`。
    如果密钥、Base URL 或模型 ID 有误，你当场看到服务商自己返回的错误，而不是在后面某一步悄悄失败。
@@ -151,7 +152,7 @@ pnpm start            # 启动生产构建
 **什么留在本地。** 密钥写入 `localStorage` 的 `open3dbuilds:byok:v2`，以请求头的形式发送。服务端只在一次上游
 调用期间持有它。没有数据库，没有会话 Cookie，没有账号表——认证系统是被整个删掉的，不是被关掉的。
 
-**完全不需要密钥就能用的功能：** 全部四个范例、所有参数滑块、参数边界守卫、三维标注、测量、剖切、物理沙盒、
+**完全不需要密钥就能用的功能：** 全部七个范例、所有参数滑块、参数边界守卫、三维标注、测量、剖切、物理沙盒、
 28 台打印机的打印检查、装配时间线、应力测试、全部导入器，以及包括离线工具包在内的全部导出。
 
 <div align="right"><a href="#readme-top">↑ 回到顶部</a></div>
@@ -162,10 +163,10 @@ pnpm start            # 启动生产构建
 
 ### 3.1 从提示词、照片或范例开始
 
-首页就是一个提示词输入框加四个工程范例。输入你想要的东西，或者附上一张参考照片（在发出之前就已在你的浏览器里
+首页就是一个提示词输入框加七个工程范例。输入你想要的东西，或者附上一张参考照片（在发出之前就已在你的浏览器里
 完成压缩），或者打开一个范例、从能用的几何开始改。把 STL、STEP 或 SVG 直接拖到输入框上就会打开导入器。
 
-<img src="docs/media/home-screen.webp" width="880" alt="提示词输入框，下方是四个范例卡片">
+<img src="docs/media/home-screen.webp" width="880" alt="提示词输入框，下方是范例卡片">
 
 ### 3.2 指着模型说哪里不对
 
@@ -238,7 +239,7 @@ localStorage BYOK 配置         ├─ 内容寻址 DAG 缓存              /ap
 | 样式 | Tailwind CSS v4 | 无运行时，无主题对象 |
 | AI | Vercel AI SDK v5 | 用一套接口覆盖三种传输协议 |
 
-**性能。** 首页的 First Load JS 为 **125 kB**，且不创建任何 WebGL 上下文。CAD 内核、物理引擎、打印机库、
+**性能。** 首页的 First Load JS 为 **134 kB**，且不创建任何 WebGL 上下文。CAD 内核、物理引擎、打印机库、
 范例几何和所有弹窗都做了代码分割，只在真正需要时才加载。
 
 <div align="right"><a href="#readme-top">↑ 回到顶部</a></div>

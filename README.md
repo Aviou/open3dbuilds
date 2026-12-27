@@ -98,7 +98,7 @@ pnpm install          # postinstall copies the CAD WASM kernels into public/wasm
 pnpm dev              # http://localhost:3000
 ```
 
-Open it and click any of the four examples. They build immediately — the kernel, the physics engine and
+Open it and click any of the seven examples. They build immediately — the kernel, the physics engine and
 every exporter run entirely on your machine.
 
 ```bash
@@ -116,12 +116,14 @@ read-only serverless filesystem. The one-click button is at the top of this file
 
 ## 2. BYOK AI setup (18 providers)
 
-<img src="docs/media/api-key-modal.webp" width="760" alt="The API key dialog, with a provider picker, key field, model id and a Test & Save button">
+<img src="docs/media/api-key-modal.webp" width="760" alt="The API key dialog, with one-click presets for DeepSeek, OpenAI, Gemini, Qwen, OpenRouter, Ollama and Anthropic above a provider picker, key field, model id and a Test &amp; Save button">
 
 Click **API Key** in the top-right corner, or just type a prompt — anything that needs a model opens this
 dialog first, holds your request, and runs it the moment the key tests green.
 
-1. Pick a provider from the list.
+1. Pick a provider — the chips at the top cover the common ones, and the dropdown has all 18. The key
+   format, model id and base URL all follow your choice; the Anthropic values are the opening default,
+   not a requirement.
 2. Paste your API key, and adjust the model id if you want a different one.
 3. Press **Test & Save**. open3dbuilds makes one minimal real call to that endpoint and shows you the
    round-trip latency: `Connected · 184 ms`. If the key, base URL or model id is wrong, you see the
@@ -155,7 +157,7 @@ verified flag so a stale credential can never be trusted.
 header. The server holds it only for the duration of one upstream call. There is no database, no session
 cookie, no account table — the auth system was deliberately deleted, not disabled.
 
-**What works with no key at all:** all four examples, every parameter slider, the Limit Guard, pin notes,
+**What works with no key at all:** all seven examples, every parameter slider, the Limit Guard, pin notes,
 measurement, section cuts, the physics sandbox, print checks across 28 printers, the build timeline, the
 stress test, every importer, and every export including the offline kit.
 
@@ -167,11 +169,11 @@ stress test, every importer, and every export including the offline kit.
 
 ### 3.1 Start from a prompt, a photo, or an example
 
-The landing page is a prompt box and four engineered examples. Type what you want, attach a reference photo
+The landing page is a prompt box and seven engineered examples. Type what you want, attach a reference photo
 (it is downscaled in your browser before it is ever sent), or open an example and start from working
 geometry. Dropping an STL, STEP or SVG straight onto the prompt box opens the importer.
 
-<img src="docs/media/home-screen.webp" width="880" alt="The prompt box with four example cards below it">
+<img src="docs/media/home-screen.webp" width="880" alt="The prompt box with the example cards below it">
 
 ### 3.2 Point at the model and say what is wrong
 
@@ -251,7 +253,7 @@ localStorage BYOK config       ├─ content-addressed DAG cache  /api/vision/*
 | Styling | Tailwind CSS v4 | No runtime, no theme object |
 | AI | Vercel AI SDK v5 | One interface over three wire protocols |
 
-**Performance.** The landing page ships **125 kB of First Load JS** and starts zero WebGL contexts. The CAD
+**Performance.** The landing page ships **134 kB of First Load JS** and starts zero WebGL contexts. The CAD
 kernel, the physics engine, the printer catalog, the showcase geometry and every modal are code-split and
 fetched only when something actually needs them.
 

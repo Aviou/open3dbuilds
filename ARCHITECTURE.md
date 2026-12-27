@@ -82,7 +82,7 @@ open3dbuilds/
     │   └── simulation/                # TryItSandbox (MuJoCo), BuildItStudio, StressTestPanel
     ├── lib/
     │   ├── ai/                        # model-router.ts, orchestrator.ts, prompts/, schemas.ts
-    │   ├── kernel/                    # dsl-runtime.ts, dag-cache.ts, topo-naming.ts, normals-and-edges.ts, mesh-codec.ts, error-translator.ts, exporters/, checks/
+    │   ├── kernel/                    # dsl-runtime.ts, dag-cache.ts, topo-naming.ts, normals-and-edges.ts, mesh-codec.ts, error-translator.ts, exporters/, checks/, spec-examples/
     │   ├── vision/                    # cpu-rasterizer.ts, offscreen-capture.ts, refinement-loop.ts
     │   ├── assets/                    # PropAssetResolver.ts, procedural-props.ts, materials.ts (Toksvig AA + 0.2mm FDM GLSL)
     │   └── vfs/                       # project-store.ts (version snapshots + semantic AST param diff)
