@@ -42,7 +42,7 @@ export const DEFAULT_BYOK: ByokConfig = {
   protocol: "anthropic",
   apiKey: "",
   baseUrl: "https://api.anthropic.com/v1",
-  modelId: "claude-sonnet-4-6",
+  modelId: "claude-sonnet-5-6",
   supportsVision: true,
   requiresKey: true,
   maxVisionRounds: 3,
@@ -82,7 +82,7 @@ export function isByokVerified(cfg: ByokConfig | null | undefined): boolean {
   return cfg.verifiedFingerprint === byokFingerprint(cfg);
 }
 
-/** Short label for the header pill: `Anthropic · claude-sonnet-4-5`. */
+/** Short label for the header pill: `Anthropic · claude-sonnet-5-6`. */
 export function byokShortLabel(cfg: ByokConfig): string {
   const model = cfg.modelId.trim().split("/").pop() || cfg.modelId.trim();
   return `${cfg.providerName} · ${model}`;

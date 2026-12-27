@@ -255,7 +255,7 @@ export function ApiKeyModal() {
                 spellCheck={false}
                 value={byok.modelId}
                 onChange={(e) => edit({ modelId: e.target.value })}
-                placeholder="claude-sonnet-4-5"
+                placeholder="claude-sonnet-5-6"
                 list="byok-model-suggestions"
                 className="h-9 w-full rounded-lg border border-black/15 bg-white px-2.5 font-mono-num text-[12.5px]"
               />

@@ -3,6 +3,8 @@
 // into the chat transcript.
 
 export function sanitizeAiError(err: unknown, fallback = "AI request failed"): string {
+  // Schema dumps and JSON parser errors about the model's answer mean nothing to a user.
+  if (err instanceof Error && (err.name === "ZodError" || err.name === "SyntaxError")) return "the model's answer did not match the expected format";
   const raw = err instanceof Error ? err.message : typeof err === "string" ? err : fallback;
   if (!raw || !raw.trim()) return fallback;
   if (raw === "NO_BYOK_KEY") return "NO_BYOK_KEY";

@@ -232,6 +232,8 @@ export async function runMultimodalRefinementLoop(
           assemblyId: st.assemblyId,
           projectTitle: st.projectTitle,
           customSpec: st.customSpec ? structuredClone(st.customSpec) : null,
+          importedModel: st.importedModel,
+          suppressedFeatures: st.suppressedFeatures,
           paramDefs: st.paramDefs,
           params: { ...st.params },
           userEditedParams: { ...st.userEditedParams },
@@ -253,7 +255,7 @@ export async function runMultimodalRefinementLoop(
       (window as unknown as { __o3dPrebuiltSig?: string }).__o3dPrebuiltSig = JSON.stringify({
         assemblyId: preLoopSnapshot.assemblyId,
         params: preLoopSnapshot.params,
-        suppressedFeatures: useWorkbenchStore.getState().suppressedFeatures,
+        suppressedFeatures: preLoopSnapshot.suppressedFeatures,
         customSpec: preLoopSnapshot.customSpec,
       });
     }
@@ -261,6 +263,8 @@ export async function runMultimodalRefinementLoop(
       assemblyId: preLoopSnapshot.assemblyId,
       projectTitle: preLoopSnapshot.projectTitle,
       customSpec: preLoopSnapshot.customSpec,
+      importedModel: preLoopSnapshot.importedModel,
+      suppressedFeatures: preLoopSnapshot.suppressedFeatures,
       paramDefs: preLoopSnapshot.paramDefs,
       params: preLoopSnapshot.params,
       userEditedParams: preLoopSnapshot.userEditedParams,
@@ -275,6 +279,102 @@ export async function runMultimodalRefinementLoop(
       activeVersion: preLoopSnapshot.activeVersion,
       isBuilding: false,
     });
+  };
+
+  const maxRounds = Math.max(1, Math.min(5, byok.maxVisionRounds || 3));
+  const hadExistingVersion = st.versions.length > 0 && !looksLikeNewObject;
+
+  /** A round whose geometry was fully authored and built, with or without a visual check. */
+  type CompletedRound = {
+    round: number;
+    /** Everything that identifies this build; a later round may have replaced any of it. */
+    recipe: Pick<
+      ReturnType<typeof useWorkbenchStore.getState>,
+      | "assemblyId"
+      | "projectTitle"
+      | "customSpec"
+      | "importedModel"
+      | "suppressedFeatures"
+      | "paramDefs"
+      | "params"
+      | "userEditedParams"
+    >;
+    buildRes: Awaited<ReturnType<typeof supervisor.build>>;
+    summary: string;
+    changeTitle: string;
+    changeReason: string;
+    dimSummaryLine: string;
+    lockedDimFailed: boolean;
+  };
+  type VerifiedRoundSnapshot = CompletedRound & {
+    qualityScore: number;
+    severeCount: number;
+    sheetDataUrl: string;
+    sectionDataUrl: string;
+    critique: VisionCritique;
+  };
+  let bestVerifiedRound: VerifiedRoundSnapshot | null = null;
+  let lastCompletedRound: CompletedRound | null = null;
+  /** What a failed round 1 left on screen, so it is never presented as a finished model. */
+  let unfinishedPreview: { kind: "sketch" } | { kind: "partial"; partCount: number } | null = null;
+
+  /** Puts a completed round back on screen and commits it as this request's single version. */
+  const commitRound = (r: CompletedRound) => {
+    useWorkbenchStore.setState(r.recipe);
+    if (typeof window !== "undefined") {
+      (window as unknown as { __o3dPrebuiltSig?: string }).__o3dPrebuiltSig = JSON.stringify({
+        assemblyId: r.recipe.assemblyId,
+        params: r.recipe.params,
+        suppressedFeatures: r.recipe.suppressedFeatures,
+        customSpec: r.recipe.customSpec,
+      });
+    }
+    useWorkbenchStore.getState().setBuildResult(r.buildRes, r.changeTitle, r.changeReason);
+  };
+
+  const artifactCardFor = (r: CompletedRound) => {
+    const stNow = useWorkbenchStore.getState();
+    return {
+      title: stNow.projectTitle,
+      version: `v${stNow.activeVersion}`,
+      partCount: r.buildRes.instances.length,
+      massGrams: r.buildRes.totalMassGrams,
+    };
+  };
+
+  const verifiedPassed = (r: VerifiedRoundSnapshot) =>
+    r.critique.verdict === "PASS" && r.severeCount === 0 && !r.lockedDimFailed;
+
+  const visionCardFor = (r: VerifiedRoundSnapshot) => ({
+    iteration: r.round,
+    verdict: verifiedPassed(r) ? ("PASS" as const) : r.critique.verdict === "PASS" ? ("REVISE" as const) : r.critique.verdict,
+    contactSheetDataUrl: r.sheetDataUrl,
+    sectionCutDataUrl: r.sectionDataUrl,
+    scores: r.critique.scores,
+    defectCount: r.critique.defects.length + (r.lockedDimFailed ? 1 : 0),
+  });
+
+  /**
+   * Delivers the best round finished so far when a later round could not complete, so one
+   * dropped connection never throws away a usable model. Returns false if there is none.
+   */
+  const deliverEarlierRound = (why: string, extra?: { connectKeyCta?: boolean }): boolean => {
+    const kept = bestVerifiedRound ?? lastCompletedRound;
+    if (!kept) return false;
+    commitRound(kept);
+    const checkNote = bestVerifiedRound
+      ? verifiedPassed(bestVerifiedRound)
+        ? "it passed the visual check"
+        : "its visual check still flagged issues, so inspect it before printing"
+      : "it has not been visually checked, so inspect it before printing";
+    useWorkbenchStore.getState().addChatMessage({
+      role: "assistant",
+      content: `${kept.summary}\n\n⚠︎ ${why} Kept the build from round ${kept.round}; ${checkNote}.${kept.dimSummaryLine}`,
+      connectKeyCta: extra?.connectKeyCta,
+      visionCritique: bestVerifiedRound ? visionCardFor(bestVerifiedRound) : undefined,
+      artifactCard: artifactCardFor(kept),
+    });
+    return true;
   };
 
   // Starting a genuinely new object task clears any previous model so a failure never leaves
@@ -366,6 +466,7 @@ export async function runMultimodalRefinementLoop(
           const sketchData = (await sketchRes.json()) as { sketch?: CustomAssemblySpec };
           if (sketchData.sketch) {
             useWorkbenchStore.getState().setCustomAssembly(sketchData.sketch);
+            unfinishedPreview = { kind: "sketch" };
           }
         }
       } catch {
@@ -374,29 +475,8 @@ export async function runMultimodalRefinementLoop(
     }
 
     // 3. CAD Author + Vision Critic Self-Critique Loop (up to maxVisionRounds)
-    const maxRounds = Math.max(1, Math.min(5, byok.maxVisionRounds || 3));
     let lastCritique: VisionCritique | undefined;
     let lastDimensionFeedback: string[] = [];
-
-    type VerifiedRoundSnapshot = {
-      round: number;
-      qualityScore: number;
-      verdict: VisionCritique["verdict"];
-      severeCount: number;
-      customSpec: CustomAssemblySpec | null;
-      params: Record<string, number>;
-      buildRes: Awaited<ReturnType<typeof supervisor.build>>;
-      sheetDataUrl: string;
-      sectionDataUrl: string;
-      critique: VisionCritique;
-      summary: string;
-      changeTitle: string;
-      changeReason: string;
-      dimSummaryLine: string;
-      lockedDimFailed: boolean;
-    };
-    let bestVerifiedRound: VerifiedRoundSnapshot | null = null;
-    const hadExistingVersion = useWorkbenchStore.getState().versions.length > 0 && !looksLikeNewObject;
 
     for (let round = 1; round <= maxRounds; round++) {
       if (signal.aborted) break;
@@ -606,25 +686,22 @@ export async function runMultimodalRefinementLoop(
         }
 
         if (streamError || !authorData) {
-          // If partial parts were already streamed and built, preserve them on screen as an editable customSpec!
-          if (lastPartialSpec && useWorkbenchStore.getState().parts.length > 0) {
+          const failure =
+            streamError ?? new AiRequestError("the connection closed before the model returned a finished design", 500);
+          const partialSpec = lastPartialSpec as CustomAssemblySpec | null;
+          // On a brand-new build, keep streamed parts on screen as an editable (but unfinished) spec.
+          // Edits and later rounds fall back to the previous complete model instead.
+          if (
+            partialSpec &&
+            !preLoopSnapshot &&
+            !lastCompletedRound &&
+            useWorkbenchStore.getState().parts.length > 0
+          ) {
             const stNow = useWorkbenchStore.getState();
-            if (typeof window !== "undefined") {
-              (window as unknown as { __o3dPrebuiltSig?: string }).__o3dPrebuiltSig = JSON.stringify({
-                assemblyId: "custom",
-                params: stNow.params,
-                suppressedFeatures: stNow.suppressedFeatures,
-                customSpec: lastPartialSpec,
-              });
-            }
-            stNow.setCustomAssembly(lastPartialSpec, { preserveVersions: hadExistingVersion });
-            const baseMsg = streamError ? streamError.message : "Stream ended before final summary";
-            throw new AiRequestError(
-              `${baseMsg} — kept ${streamedPartCount} partial part(s) on screen so you can inspect or continue.`,
-              streamError?.status ?? 500,
-            );
+            stNow.setCustomAssembly(partialSpec, { preserveVersions: hadExistingVersion });
+            unfinishedPreview = { kind: "partial", partCount: streamedPartCount };
           }
-          throw streamError ?? new AiRequestError("CAD Author stream closed without a result", 500);
+          throw failure;
         }
       } else {
         authorData = (await authorRes.json()) as AuthorResponsePayload;
@@ -652,27 +729,15 @@ export async function runMultimodalRefinementLoop(
       if (!hasAnyGeometryChange) {
         // If an earlier round in this same user request already produced a verified build, commit it cleanly!
         if (bestVerifiedRound) {
-          const stNow = useWorkbenchStore.getState();
-          if (bestVerifiedRound.customSpec) {
-            stNow.setCustomAssembly(bestVerifiedRound.customSpec, { preserveVersions: hadExistingVersion });
-          } else {
-            stNow.patchParams(bestVerifiedRound.params);
-          }
-          useWorkbenchStore
-            .getState()
-            .setBuildResult(bestVerifiedRound.buildRes, bestVerifiedRound.changeTitle, bestVerifiedRound.changeReason);
+          commitRound(bestVerifiedRound);
           useWorkbenchStore.getState().addChatMessage({
             role: "assistant",
             content: `${bestVerifiedRound.summary} (Kept best verified build from round ${bestVerifiedRound.round}.)${bestVerifiedRound.dimSummaryLine}`,
-            artifactCard: {
-              title: useWorkbenchStore.getState().projectTitle,
-              version: `v${useWorkbenchStore.getState().activeVersion}`,
-              partCount: bestVerifiedRound.buildRes.instances.length,
-              massGrams: bestVerifiedRound.buildRes.totalMassGrams,
-            },
+            artifactCard: artifactCardFor(bestVerifiedRound),
           });
           break;
         }
+        if (deliverEarlierRound(`Round ${round} made no further changes.`)) break;
 
         // Nothing actually changed — do NOT bump the version number or fabricate an artifact card.
         const noChangeNote =
@@ -755,6 +820,27 @@ export async function runMultimodalRefinementLoop(
       );
       const kernelErrorCount = buildRes.diagnostics.filter((d) => d.severity === "error").length;
 
+      const completed: CompletedRound = {
+        round,
+        recipe: {
+          assemblyId: postEditState.assemblyId,
+          projectTitle: postEditState.projectTitle,
+          customSpec: postEditState.customSpec,
+          importedModel: postEditState.importedModel,
+          suppressedFeatures: postEditState.suppressedFeatures,
+          paramDefs: postEditState.paramDefs,
+          params: postEditState.params,
+          userEditedParams: postEditState.userEditedParams,
+        },
+        buildRes,
+        summary: authorData.summary,
+        changeTitle: authorData.changeTitle,
+        changeReason: authorData.changeReason,
+        dimSummaryLine,
+        lockedDimFailed,
+      };
+      if (buildRes.parts.length > 0) lastCompletedRound = completed;
+
       // Render pure-CPU 2×SSAA 1280×960 4-view contact sheet + hatched section cut
       st.setChatBusy(true, `Vision Critic inspecting 4-view render (round ${round}/${maxRounds})...`);
       st.setAgentCursor({
@@ -810,6 +896,7 @@ export async function runMultimodalRefinementLoop(
       } catch (e) {
         critiqueFetchErr = sanitizeAiError(e, "Network error");
       }
+      if (signal.aborted) break;
 
       if (critiqueRes && critiqueRes.ok) {
         const cData = (await critiqueRes.json()) as { skipped?: boolean; critique?: VisionCritique };
@@ -823,21 +910,12 @@ export async function runMultimodalRefinementLoop(
             kernelErrorCount,
           });
           const currentSnapshot: VerifiedRoundSnapshot = {
-            round,
+            ...completed,
             qualityScore: roundQuality,
-            verdict: cData.critique.verdict,
             severeCount,
-            customSpec: postEditState.customSpec ? structuredClone(postEditState.customSpec) : null,
-            params: { ...postEditState.params },
-            buildRes,
             sheetDataUrl: sheet.dataUrl,
             sectionDataUrl: sectionCut.dataUrl,
             critique: cData.critique,
-            summary: authorData.summary,
-            changeTitle: authorData.changeTitle,
-            changeReason: authorData.changeReason,
-            dimSummaryLine,
-            lockedDimFailed,
           };
 
           const improvedOrFirst =
@@ -854,30 +932,16 @@ export async function runMultimodalRefinementLoop(
             // Regression guard: if the final round degraded compared to an earlier verified round, roll back!
             const winner = bestVerifiedRound ?? currentSnapshot;
             const rolledBack = winner.round !== round;
+            // Commit EXACTLY ONE clean version snapshot for the entire user request
             if (rolledBack) {
-              const stRollback = useWorkbenchStore.getState();
-              if (typeof window !== "undefined") {
-                (window as unknown as { __o3dPrebuiltSig?: string }).__o3dPrebuiltSig = JSON.stringify({
-                  assemblyId: stRollback.assemblyId,
-                  params: winner.params,
-                  suppressedFeatures: stRollback.suppressedFeatures,
-                  customSpec: winner.customSpec,
-                });
-              }
-              if (winner.customSpec) {
-                stRollback.setCustomAssembly(winner.customSpec, { preserveVersions: hadExistingVersion });
-              } else {
-                stRollback.patchParams(winner.params);
-              }
+              commitRound(winner);
+            } else {
+              useWorkbenchStore
+                .getState()
+                .setBuildResult(winner.buildRes, winner.changeTitle, winner.changeReason);
             }
 
-            // Commit EXACTLY ONE clean version snapshot for the entire user request
-            useWorkbenchStore
-              .getState()
-              .setBuildResult(winner.buildRes, winner.changeTitle, winner.changeReason);
-
-            const winnerPassed =
-              winner.verdict === "PASS" && winner.severeCount === 0 && !winner.lockedDimFailed;
+            const winnerPassed = verifiedPassed(winner);
             const conciseIssues = formatConciseDefectSummary(winner.critique.defects, 2);
             const statusSuffix = rolledBack
               ? ` (Round ${round} regressed — rolled back to best visual check from round ${winner.round}/${maxRounds}${winnerPassed ? ", PASS" : ", needs review"}.)`
@@ -891,20 +955,8 @@ export async function runMultimodalRefinementLoop(
                 `${winner.summary}${statusSuffix}` +
                 winner.dimSummaryLine +
                 (refWarning ? `\n\n⚠︎ ${refWarning}` : ""),
-              visionCritique: {
-                iteration: winner.round,
-                verdict: winnerPassed ? "PASS" : winner.verdict === "PASS" ? "REVISE" : winner.verdict,
-                contactSheetDataUrl: winner.sheetDataUrl,
-                sectionCutDataUrl: winner.sectionDataUrl,
-                scores: winner.critique.scores,
-                defectCount: winner.critique.defects.length + (winner.lockedDimFailed ? 1 : 0),
-              },
-              artifactCard: {
-                title: useWorkbenchStore.getState().projectTitle,
-                version: `v${useWorkbenchStore.getState().activeVersion}`,
-                partCount: winner.buildRes.instances.length,
-                massGrams: winner.buildRes.totalMassGrams,
-              },
+              visionCritique: visionCardFor(winner),
+              artifactCard: artifactCardFor(winner),
             });
             break;
           }
@@ -959,7 +1011,6 @@ export async function runMultimodalRefinementLoop(
       }
 
       // Vision critique actually failed (HTTP 500/504/network error): never hide this!
-      useWorkbenchStore.getState().setBuildResult(buildRes, authorData.changeTitle, authorData.changeReason);
       let critiqueErrMsg = critiqueFetchErr;
       if (!critiqueErrMsg && critiqueRes) {
         const errBody = (await critiqueRes.json().catch(() => ({}))) as { error?: string };
@@ -968,6 +1019,15 @@ export async function runMultimodalRefinementLoop(
           `HTTP ${critiqueRes.status}`,
         );
       }
+      if (signal.aborted) break;
+      // An unchecked refinement must not replace an earlier round that was actually checked.
+      if (
+        bestVerifiedRound &&
+        deliverEarlierRound(`Round ${round} could not be visually checked (${critiqueErrMsg || "unknown error"}).`)
+      ) {
+        break;
+      }
+      useWorkbenchStore.getState().setBuildResult(buildRes, authorData.changeTitle, authorData.changeReason);
       useWorkbenchStore.getState().addChatMessage({
         role: "assistant",
         content:
@@ -1005,15 +1065,38 @@ export async function runMultimodalRefinementLoop(
       });
       return;
     }
-    const cleanMsg = sanitizeAiError(err, "Unknown error");
+    const cleanMsg = sanitizeAiError(err, "Unknown error").replace(/[.\s]+$/, "");
     const timedOut = isTimeoutError(err);
     const authErr = isAuthOrConfigError(err);
 
+    // A later round failed after an earlier one finished: deliver the finished model.
+    if (deliverEarlierRound(`A later refinement round did not finish (${cleanMsg}).`, { connectKeyCta: authErr })) {
+      return;
+    }
+
+    // A failed edit must leave the previous model exactly as it was.
+    restorePreLoopSnapshotIfNeeded();
+
+    const leftover = unfinishedPreview as { kind: "sketch" } | { kind: "partial"; partCount: number } | null;
+    const leftoverNote = !leftover
+      ? preLoopSnapshot
+        ? " Your previous model is unchanged."
+        : ""
+      : leftover.kind === "sketch"
+        ? " What you see is only the rough first sketch, not a finished model."
+        : ` Only ${leftover.partCount} part${leftover.partCount === 1 ? "" : "s"} arrived, so this model is unfinished.`;
+    if (leftover) {
+      const suffix = leftover.kind === "sketch" ? " (rough sketch)" : " (unfinished)";
+      useWorkbenchStore.setState((state) => ({
+        projectTitle: state.projectTitle.endsWith(suffix) ? state.projectTitle : `${state.projectTitle}${suffix}`,
+      }));
+    }
+
     const content = timedOut
-      ? `Model timed out (${cleanMsg}). Your API key is working, but this model took too long to finish. Try retrying, simplifying the prompt, or switching to a faster model.`
+      ? `Model timed out (${cleanMsg}).${leftoverNote} Your API key is working, but this model took too long to finish. Try retrying, simplifying the prompt, or switching to a faster model.`
       : authErr
-        ? `Authentication error: ${cleanMsg}. Re-test your API key, base URL, and model ID below.`
-        : `Request failed: ${cleanMsg}. You can retry below or adjust your prompt.`;
+        ? `Authentication error: ${cleanMsg}.${leftoverNote} Re-test your API key, base URL, and model ID below.`
+        : `The model did not finish: ${cleanMsg}.${leftoverNote} You can retry below or adjust your prompt.`;
 
     const retryPayload = {
       prompt: userPrompt,

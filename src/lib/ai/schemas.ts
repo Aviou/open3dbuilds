@@ -37,6 +37,26 @@ export const DesignBlueprintSchema = z.object({
 
 export type DesignBlueprint = z.infer<typeof DesignBlueprintSchema>;
 
+const DEFECT_CATEGORIES = [
+  "proportion",
+  "clipping",
+  "floating",
+  "missing_feature",
+  "overhang_support",
+  "thin_wall",
+  "pose_alignment",
+  "aesthetics",
+] as const;
+
+/** Models often answer with a score name such as "structuralIntegrity"; one label must not void the whole check. */
+function normalizeDefectCategory(v: unknown): unknown {
+  if (typeof v !== "string" || (DEFECT_CATEGORIES as readonly string[]).includes(v)) return v;
+  if (/struct/i.test(v)) return "floating";
+  if (/manufact|overhang/i.test(v)) return "overhang_support";
+  if (/proportion|silhouette/i.test(v)) return "proportion";
+  return "aesthetics";
+}
+
 export const VisionCritiqueSchema = z.object({
   verdict: z.enum(["PASS", "REVISE", "FAIL_ESCALATE"]),
   scores: z.object({
@@ -48,16 +68,7 @@ export const VisionCritiqueSchema = z.object({
   defects: z.array(
     z.object({
       severity: z.enum(["critical", "major", "minor"]),
-      category: z.enum([
-        "proportion",
-        "clipping",
-        "floating",
-        "missing_feature",
-        "overhang_support",
-        "thin_wall",
-        "pose_alignment",
-        "aesthetics",
-      ]),
+      category: z.preprocess(normalizeDefectCategory, z.enum(DEFECT_CATEGORIES)),
       viewObservedIn: z.enum(["iso", "under", "front", "top", "right", "left", "back", "section", "exploded"]),
       description: z.string(),
       actionableFix: z.string(),

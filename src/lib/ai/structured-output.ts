@@ -82,6 +82,17 @@ function formatSchemaError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/**
+ * DeepSeek reasons for minutes on a CAD prompt before writing any JSON, often past the 300 s
+ * serverless limit, and gateways ignore the switches that turn thinking off. Asking for it in
+ * the prompt works everywhere. Goes last, after the schema.
+ */
+export function briefThinkingHint(modelId: string): string {
+  return /deepseek/i.test(modelId)
+    ? "\n\nThink briefly: decide the essentials, then write the JSON right away. Do not draft or re-verify the JSON in your reasoning. Output the filled-in data object itself, never the schema."
+    : "";
+}
+
 async function runTextJsonFallback<T extends z.ZodTypeAny>(
   args: StructuredObjectArgs<T>,
 ): Promise<{ object: z.infer<T> }> {
@@ -97,7 +108,8 @@ async function runTextJsonFallback<T extends z.ZodTypeAny>(
     "\n\nCRITICAL OUTPUT FORMAT: Respond with ONLY a single raw valid JSON object (no markdown fences, no prose before or after)" +
     (jsonSchemaText ? ` conforming to:\n${jsonSchemaText}` : ".");
 
-  const fallbackSystem = `${args.system ?? ""}${jsonSuffix}`.trim();
+  const modelId = typeof args.model === "string" ? args.model : args.model.modelId;
+  const fallbackSystem = `${args.system ?? ""}${jsonSuffix}${briefThinkingHint(modelId)}`.trim();
   const safeTemp = resolveSafeTemperature(args.model, args.temperature);
 
   const callText = async (temp: number | undefined, retryFeedback?: string) => {

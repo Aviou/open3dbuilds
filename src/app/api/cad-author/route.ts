@@ -1,12 +1,18 @@
 // Parametric CAD Author & Iterative Refinement Endpoint (Vercel AI SDK v5)
 
 import { streamObject, streamText, zodSchema } from "ai";
-import { compactJsonSchema, generateStructuredObject, shouldPreferTextJson } from "@/lib/ai/structured-output";
+import {
+  briefThinkingHint,
+  compactJsonSchema,
+  generateStructuredObject,
+  shouldPreferTextJson,
+} from "@/lib/ai/structured-output";
 import { extractByokFromRequest, resolveModelForRole } from "@/lib/ai/model-router";
 import { supportsCustomTemperature } from "@/lib/ai/provider-probe";
 import { extractCompletePrimitivesFromText, filterCompletePrimitives } from "@/lib/ai/stream-primitives";
 import { toAiImagePart, type AiImagePart } from "@/lib/ai/image-part";
 import { sanitizeAiError } from "@/lib/ai/error-sanitize";
+import { authorDeadlineMs } from "@/lib/ai/author-deadline";
 import { CAD_AUTHOR_PROMPT } from "@/lib/ai/prompts";
 import { CadAuthorOutputSchema } from "@/lib/ai/schemas";
 import {
@@ -17,6 +23,9 @@ import {
 } from "@/lib/vision/view-constraints";
 
 export const maxDuration = 300;
+
+/** Skip the automatic JSON-repair retry when there is not enough time left to finish it. */
+const MIN_RETRY_BUDGET_MS = 90_000;
 
 export async function POST(req: Request) {
   try {
@@ -66,7 +75,10 @@ export async function POST(req: Request) {
       body.isNewBuild
         ? "Mode: BRAND-NEW BUILD FROM SCRATCH — generate a complete customAssembly. Do NOT refer to a prior model or claim geometry is unchanged."
         : "",
-      `User Request: ${body.userPrompt}`,
+      // Later rounds edit the output of round 1, so "20 mm taller" must not be applied again.
+      (body.iteration ?? 1) > 1
+        ? `User Request (ALREADY APPLIED to the current model in an earlier round — do NOT apply relative changes such as "taller" or "add one more" a second time; fix only what the feedback below reports, and change a dimension only where that feedback requires it): ${body.userPrompt}`
+        : `User Request: ${body.userPrompt}`,
       `Current Assembly ID: ${body.assemblyId}`,
       body.currentCustomAssembly
         ? `Current Custom Assembly (modify these primitives directly and return the full updated customAssembly): ${JSON.stringify(body.currentCustomAssembly)}`
@@ -133,6 +145,19 @@ export async function POST(req: Request) {
       const preferText = shouldPreferTextJson(cfg.baseUrl, resolved.modelId);
       const safeTemp = supportsCustomTemperature(resolved.modelId) ? 0.15 : undefined;
       const upstreamAbort = new AbortController();
+      // Stop before the host kills the function, otherwise the browser only sees a dropped
+      // connection and cannot tell the user why.
+      const deadlineMs = authorDeadlineMs();
+      const startedAt = Date.now();
+      let deadlineHit = false;
+      const deadlineTimer =
+        deadlineMs === null
+          ? null
+          : setTimeout(() => {
+              deadlineHit = true;
+              upstreamAbort.abort();
+            }, deadlineMs);
+      const canRetry = () => deadlineMs === null || deadlineMs - (Date.now() - startedAt) >= MIN_RETRY_BUDGET_MS;
       const onReqAbort = () => upstreamAbort.abort();
       req.signal.addEventListener("abort", onReqAbort, { once: true });
 
@@ -172,7 +197,8 @@ export async function POST(req: Request) {
             }
             const sys =
               `${CAD_AUTHOR_PROMPT}\n\nCRITICAL OUTPUT FORMAT: Respond with ONLY a single raw valid JSON object (no markdown fences, no prose before or after)` +
-              (jsonSchemaText ? ` conforming to:\n${jsonSchemaText}` : ".");
+              (jsonSchemaText ? ` conforming to:\n${jsonSchemaText}` : ".") +
+              briefThinkingHint(resolved.modelId);
 
             const msgs = retryFeedback
               ? [
@@ -222,7 +248,7 @@ export async function POST(req: Request) {
                 modelUsed: `${resolved.provider}:${resolved.modelId}`,
               };
             } catch (parseErr) {
-              if (!retryFeedback && !upstreamAbort.signal.aborted) {
+              if (!retryFeedback && !upstreamAbort.signal.aborted && canRetry()) {
                 const maybeZod = parseErr as { issues?: Array<{ path?: (string | number)[]; message?: string }> };
                 const reason = Array.isArray(maybeZod?.issues)
                   ? maybeZod.issues
@@ -283,14 +309,20 @@ export async function POST(req: Request) {
                   modelUsed: `${resolved.provider}:${resolved.modelId}`,
                 };
               } catch (streamObjErr) {
-                if (upstreamAbort.signal.aborted) throw streamObjErr;
+                if (upstreamAbort.signal.aborted || !canRetry()) throw streamObjErr;
                 // Seamless fallback to incremental text streaming for gateways that reject json_schema streaming
                 finalPayload = await runTextStream();
               }
             }
             sendLine({ type: "result", data: finalPayload });
           } catch (err) {
-            if (!upstreamAbort.signal.aborted) {
+            if (deadlineHit) {
+              sendLine({
+                type: "error",
+                error: `the model did not finish within ${Math.round((deadlineMs ?? 0) / 1000)} seconds`,
+                status: 504,
+              });
+            } else if (!upstreamAbort.signal.aborted) {
               const message = sanitizeAiError(err, "CAD Author failed");
               sendLine({
                 type: "error",
@@ -300,6 +332,7 @@ export async function POST(req: Request) {
             }
           } finally {
             clearInterval(heartbeat);
+            if (deadlineTimer) clearTimeout(deadlineTimer);
             req.signal.removeEventListener("abort", onReqAbort);
             try {
               controller.close();

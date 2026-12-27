@@ -1184,6 +1184,9 @@ export function CadCanvas({ tryItSceneNode, buildItSceneNode }: CadCanvasProps) 
   const unitSystem = useWorkbenchStore((s) => s.unitSystem);
   const agentCursor = useWorkbenchStore((s) => s.agentCursor);
   const renderStyle = useWorkbenchStore((s) => s.renderStyle);
+  // Lit so a part's brightest face lands on its chosen filament colour instead of far above it.
+  // Build it keeps the brighter key because the same lights also illuminate its printer scene.
+  const trueColorStudio = renderStyle === "studio" && (mode === "editor" || mode === "stress_test");
   const stressAnimate = useWorkbenchStore((s) => s.stressAnimate);
   const timelinePlaying = useWorkbenchStore((s) => s.timelinePlaying);
   const showInterferenceOverlay = useWorkbenchStore((s) => s.showInterferenceOverlay);
@@ -1346,16 +1349,16 @@ export function CadCanvas({ tryItSceneNode, buildItSceneNode }: CadCanvasProps) 
            * the studio bands existed in the IBL but had no tonal headroom to show. 0.68
            * keeps the bright product-catalogue key while recovering ~22% more contrast.
            */
-          intensity={mode === "try_it" ? 1.05 : renderStyle === "studio" ? 0.54 : 0.42}
+          intensity={mode === "try_it" ? 1.05 : trueColorStudio ? 0.34 : renderStyle === "studio" ? 0.54 : 0.42}
         />
 
         {/* Balanced Studio Key/Fill Lighting (calibrated so light/pastel filaments retain true saturation) */}
         {mode !== "try_it" && (
           <>
-            <ambientLight intensity={renderStyle === "studio" ? 0.14 : 0.62} color="#ffffff" />
+            <ambientLight intensity={trueColorStudio ? 0.12 : renderStyle === "studio" ? 0.14 : 0.62} color="#ffffff" />
             <directionalLight
               position={[160, -140, 260]}
-              intensity={renderStyle === "studio" ? 1.18 : 1.15}
+              intensity={trueColorStudio ? 0.76 : renderStyle === "studio" ? 1.18 : 1.15}
               color="#fffcf7"
               castShadow
               shadow-mapSize={[1024, 1024]}
@@ -1367,7 +1370,7 @@ export function CadCanvas({ tryItSceneNode, buildItSceneNode }: CadCanvasProps) 
               shadow-camera-bottom={-220}
               shadow-bias={-0.0004}
             />
-            <directionalLight position={[-150, 120, 140]} intensity={0.42} color="#eef5ff" />
+            <directionalLight position={[-150, 120, 140]} intensity={trueColorStudio ? 0.3 : 0.42} color="#eef5ff" />
           </>
         )}
 
