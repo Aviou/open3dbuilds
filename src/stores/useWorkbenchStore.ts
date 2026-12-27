@@ -23,6 +23,27 @@ import {
   createSnapshotFromBuild,
   type ProjectVersionSnapshot,
 } from "@/lib/vfs/project-store";
+import {
+  createProjectId,
+  deleteSavedProject,
+  getLastActiveProjectId,
+  getSavedProject,
+  listSavedProjects,
+  parseProjectBundle,
+  putSavedProject,
+  renameSavedProject,
+  serializeProjectBundle,
+  setLastActiveProjectId,
+  type SavedProjectMeta,
+  type SavedProjectRecord,
+} from "@/lib/vfs/project-db";
+import {
+  applyRedo,
+  applyUndo,
+  createEmptyUndoState,
+  pushUndoSnapshot,
+  type UndoState,
+} from "@/lib/vfs/undo-stack";
 import { DEFAULT_BYOK, byokFingerprint, isByokVerified, type ByokConfig } from "@/lib/ai/byok";
 import type { GeometryFeatureDigest, ImportedModel } from "@/lib/importers/types-public";
 import type {
@@ -332,7 +353,29 @@ export interface WorkbenchState {
     freshBuild?: boolean;
   } | null;
 
+  // Multi-Project Library (IndexedDB) & Two-Layer Undo / Unsaved Drafts
+  activeProjectId: string | null;
+  activeProjectFolder: string;
+  savedProjects: SavedProjectMeta[];
+  projectsDrawerOpen: boolean;
+  undoState: UndoState;
+  hasUnsavedDraft: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
+
   // Actions
+  setProjectsDrawerOpen: (open: boolean) => void;
+  refreshProjectLibrary: () => Promise<void>;
+  saveCurrentProjectToDb: () => Promise<void>;
+  openSavedProject: (id: string) => Promise<void>;
+  deleteSavedProjectById: (id: string) => Promise<void>;
+  renameSavedProjectById: (id: string, title: string, folder?: string) => Promise<void>;
+  exportActiveProjectJson: () => Promise<void>;
+  importProjectJson: (rawJson: string) => Promise<void>;
+  undo: () => void;
+  redo: () => void;
+  commitUnsavedDraft: (reason?: string) => void;
+  discardUnsavedDraft: () => void;
   setMode: (mode: WorkspaceMode) => void;
   goHome: () => void;
   openExample: (id: ShowcaseAssemblyId) => void;
@@ -522,10 +565,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   customSpec: null,
   importedModel: null,
   importDigests: [],
-  // Nothing is loaded on the Home Screen, so the opening state is deliberately empty: the
-  // real title, sliders and scenes arrive with the assembly definition itself.
   projectTitle: "Untitled Build",
   mode: "editor",
+  activeProjectId: null,
+  activeProjectFolder: "My Projects",
+  savedProjects: [],
+  projectsDrawerOpen: false,
+  undoState: createEmptyUndoState(),
+  hasUnsavedDraft: false,
+  canUndo: false,
+  canRedo: false,
 
   isBuilding: false,
   buildElapsedMs: 0,
@@ -1060,16 +1109,56 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   setIsBuilding: (b) => set({ isBuilding: b }),
 
   setParam: (key, value) =>
-    set((state) => ({
-      params: { ...state.params, [key]: value },
-      userEditedParams: { ...state.userEditedParams, [key]: true },
-      comparingVersion: null,
-    })),
+    set((state) => {
+      const nextUndo = pushUndoSnapshot(
+        state.undoState,
+        {
+          kind: "draft",
+          label: `Adjust ${key}`,
+          coalesceKey: `param:${key}`,
+          timestamp: Date.now(),
+          activeVersion: state.activeVersion,
+          params: state.params,
+          suppressedFeatures: state.suppressedFeatures,
+          customSpec: state.customSpec,
+        },
+        true,
+      );
+      return {
+        params: { ...state.params, [key]: value },
+        userEditedParams: { ...state.userEditedParams, [key]: true },
+        comparingVersion: null,
+        undoState: nextUndo,
+        hasUnsavedDraft: nextUndo.hasUnsavedDraft,
+        canUndo: nextUndo.past.length > 0,
+        canRedo: nextUndo.future.length > 0,
+      };
+    }),
 
   patchParams: (patch, commitTitle) => {
     const st = get();
     const nextParams = { ...st.params, ...patch };
-    set({ params: nextParams, comparingVersion: null });
+    const nextUndo = pushUndoSnapshot(
+      st.undoState,
+      {
+        kind: commitTitle ? "version" : "draft",
+        label: commitTitle ?? "Patch parameters",
+        timestamp: Date.now(),
+        activeVersion: st.activeVersion,
+        params: st.params,
+        suppressedFeatures: st.suppressedFeatures,
+        customSpec: st.customSpec,
+      },
+      !commitTitle,
+    );
+    set({
+      params: nextParams,
+      comparingVersion: null,
+      undoState: nextUndo,
+      hasUnsavedDraft: nextUndo.hasUnsavedDraft,
+      canUndo: nextUndo.past.length > 0,
+      canRedo: nextUndo.future.length > 0,
+    });
     if (commitTitle && st.parts.length > 0) {
       const nextNum = (st.versions[st.versions.length - 1]?.version ?? 0) + 1;
       const snap = createSnapshotFromBuild(
@@ -1082,18 +1171,295 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         st.parts,
         st.instances,
         st.totalMassGrams,
+        st.customSpec,
       );
-      set({ versions: [...st.versions, snap], activeVersion: nextNum });
+      set({
+        versions: [...st.versions, snap],
+        activeVersion: nextNum,
+        hasUnsavedDraft: false,
+      });
     }
   },
 
   toggleFeatureSuppressed: (featureId) =>
+    set((state) => {
+      const nextUndo = pushUndoSnapshot(
+        state.undoState,
+        {
+          kind: "draft",
+          label: `Toggle ${featureId}`,
+          timestamp: Date.now(),
+          activeVersion: state.activeVersion,
+          params: state.params,
+          suppressedFeatures: state.suppressedFeatures,
+          customSpec: state.customSpec,
+        },
+        true,
+      );
+      return {
+        suppressedFeatures: {
+          ...state.suppressedFeatures,
+          [featureId]: !state.suppressedFeatures[featureId],
+        },
+        undoState: nextUndo,
+        hasUnsavedDraft: nextUndo.hasUnsavedDraft,
+        canUndo: nextUndo.past.length > 0,
+        canRedo: nextUndo.future.length > 0,
+      };
+    }),
+
+  undo: () => {
+    const st = get();
+    const res = applyUndo(st.undoState, {
+      kind: st.hasUnsavedDraft ? "draft" : "version",
+      label: `v${st.activeVersion}`,
+      timestamp: Date.now(),
+      activeVersion: st.activeVersion,
+      params: st.params,
+      suppressedFeatures: st.suppressedFeatures,
+      customSpec: st.customSpec,
+    });
+    if (!res) {
+      // Fallback: walk back one version if available
+      const idx = st.versions.findIndex((v) => v.version === st.activeVersion);
+      if (idx > 0) {
+        const prev = st.versions[idx - 1];
+        get().restoreVersion(prev.version);
+        get().showToast(`Restored ${prev.label}`);
+      }
+      return;
+    }
+    set({
+      params: res.target.params,
+      suppressedFeatures: res.target.suppressedFeatures,
+      customSpec: res.target.customSpec,
+      activeVersion: res.target.activeVersion,
+      undoState: res.nextState,
+      hasUnsavedDraft: res.nextState.hasUnsavedDraft,
+      canUndo: res.nextState.past.length > 0,
+      canRedo: res.nextState.future.length > 0,
+      comparingVersion: null,
+      toastMessage: `Undid: ${res.target.label}`,
+    });
+  },
+
+  redo: () => {
+    const st = get();
+    const res = applyRedo(st.undoState, {
+      kind: st.hasUnsavedDraft ? "draft" : "version",
+      label: `v${st.activeVersion}`,
+      timestamp: Date.now(),
+      activeVersion: st.activeVersion,
+      params: st.params,
+      suppressedFeatures: st.suppressedFeatures,
+      customSpec: st.customSpec,
+    });
+    if (!res) return;
+    set({
+      params: res.target.params,
+      suppressedFeatures: res.target.suppressedFeatures,
+      customSpec: res.target.customSpec,
+      activeVersion: res.target.activeVersion,
+      undoState: res.nextState,
+      hasUnsavedDraft: res.nextState.hasUnsavedDraft,
+      canUndo: res.nextState.past.length > 0,
+      canRedo: res.nextState.future.length > 0,
+      comparingVersion: null,
+      toastMessage: `Redid: ${res.target.label}`,
+    });
+  },
+
+  commitUnsavedDraft: (reason = "Saved parameter & feature edits") => {
+    const st = get();
+    if (!st.hasUnsavedDraft || st.parts.length === 0) return;
+    const nextNum = (st.versions[st.versions.length - 1]?.version ?? 0) + 1;
+    const snap = createSnapshotFromBuild(
+      nextNum,
+      "Parameter update",
+      reason,
+      st.assemblyId,
+      st.params,
+      st.suppressedFeatures,
+      st.parts,
+      st.instances,
+      st.totalMassGrams,
+      st.customSpec,
+    );
+    set({
+      versions: [...st.versions, snap],
+      activeVersion: nextNum,
+      undoState: { ...st.undoState, hasUnsavedDraft: false },
+      hasUnsavedDraft: false,
+      toastMessage: `Saved as v${nextNum}`,
+    });
+    void get().saveCurrentProjectToDb();
+  },
+
+  discardUnsavedDraft: () => {
+    const st = get();
+    const snap = st.versions.find((v) => v.version === st.activeVersion);
+    if (!snap) return;
+    set({
+      params: { ...snap.params },
+      suppressedFeatures: { ...snap.suppressedFeatures },
+      customSpec: snap.customSpec !== undefined ? snap.customSpec : st.customSpec,
+      undoState: { ...st.undoState, hasUnsavedDraft: false },
+      hasUnsavedDraft: false,
+      toastMessage: `Reset unsaved changes to ${snap.label}`,
+    });
+  },
+
+  setProjectsDrawerOpen: (projectsDrawerOpen) => set({ projectsDrawerOpen }),
+
+  refreshProjectLibrary: async () => {
+    const list = await listSavedProjects();
+    set({ savedProjects: list });
+  },
+
+  saveCurrentProjectToDb: async () => {
+    const st = get();
+    if (st.activeView !== "workbench") return;
+    const id = st.activeProjectId ?? createProjectId();
+    if (!st.activeProjectId) set({ activeProjectId: id });
+    const now = Date.now();
+    const existing = await getSavedProject(id);
+    const record: SavedProjectRecord = {
+      id,
+      title: st.projectTitle || "Untitled Build",
+      folder: st.activeProjectFolder || existing?.folder || "My Projects",
+      assemblyId: String(st.assemblyId),
+      customSpec: st.customSpec,
+      params: { ...st.params },
+      paramDefs: st.paramDefs,
+      suppressedFeatures: { ...st.suppressedFeatures },
+      versions: st.versions,
+      versionCount: Math.max(1, st.versions.length),
+      activeVersion: st.activeVersion,
+      mode: st.mode,
+      chatMessages: st.chatMessages.slice(-40).map((m) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        timestamp: m.timestamp,
+      })),
+      pinNotes: st.pinNotes,
+      partCount: st.instances.length,
+      massGrams: st.totalMassGrams,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+    await putSavedProject(record);
+    setLastActiveProjectId(id);
+    const list = await listSavedProjects();
+    set({ savedProjects: list });
+  },
+
+  openSavedProject: async (id) => {
+    const record = await getSavedProject(id);
+    if (!record) {
+      get().showToast("Saved project could not be found.");
+      return;
+    }
+    setLastActiveProjectId(record.id);
+    const hydratedChat: ChatMessage[] = record.chatMessages.map((m) => ({
+      id: m.id,
+      role: m.role,
+      content: m.content,
+      timestamp: m.timestamp,
+    }));
+    if (record.assemblyId && record.assemblyId !== "custom") {
+      await get().loadShowcaseAssembly(record.assemblyId as ShowcaseAssemblyId, { keepChat: true });
+      set((state) => ({
+        activeView: "workbench",
+        activeProjectId: record.id,
+        activeProjectFolder: record.folder || "My Projects",
+        projectTitle: record.title,
+        mode: record.mode ?? "editor",
+        params: { ...state.params, ...record.params },
+        suppressedFeatures: record.suppressedFeatures ?? {},
+        versions: record.versions.length > 0 ? record.versions : state.versions,
+        activeVersion: record.activeVersion || 1,
+        chatMessages: hydratedChat.length > 0 ? hydratedChat : state.chatMessages,
+        pinNotes: record.pinNotes ?? [],
+        undoState: createEmptyUndoState(),
+        hasUnsavedDraft: false,
+        canUndo: false,
+        canRedo: false,
+      }));
+    } else if (record.customSpec) {
+      get().setCustomAssembly(record.customSpec);
+      set({
+        activeView: "workbench",
+        activeProjectId: record.id,
+        activeProjectFolder: record.folder || "My Projects",
+        projectTitle: record.title,
+        mode: record.mode === "stress_test" ? "editor" : (record.mode ?? "editor"),
+        params: { ...record.params },
+        paramDefs: record.paramDefs.length > 0 ? record.paramDefs : (record.customSpec.params ?? []),
+        suppressedFeatures: record.suppressedFeatures ?? {},
+        versions: record.versions ?? [],
+        activeVersion: record.activeVersion || 1,
+        chatMessages: hydratedChat,
+        pinNotes: record.pinNotes ?? [],
+        undoState: createEmptyUndoState(),
+        hasUnsavedDraft: false,
+        canUndo: false,
+        canRedo: false,
+      });
+    }
+    get().showToast(`Opened “${record.title}”`);
+  },
+
+  deleteSavedProjectById: async (id) => {
+    await deleteSavedProject(id);
+    const list = await listSavedProjects();
     set((state) => ({
-      suppressedFeatures: {
-        ...state.suppressedFeatures,
-        [featureId]: !state.suppressedFeatures[featureId],
-      },
-    })),
+      savedProjects: list,
+      activeProjectId: state.activeProjectId === id ? null : state.activeProjectId,
+      toastMessage: "Deleted project from local library.",
+    }));
+  },
+
+  renameSavedProjectById: async (id, title, folder) => {
+    const updated = await renameSavedProject(id, title, folder);
+    if (!updated) return;
+    const list = await listSavedProjects();
+    set((state) => ({
+      savedProjects: list,
+      projectTitle: state.activeProjectId === id ? updated.title : state.projectTitle,
+      activeProjectFolder: state.activeProjectId === id ? updated.folder : state.activeProjectFolder,
+      toastMessage: `Renamed to “${updated.title}”`,
+    }));
+  },
+
+  exportActiveProjectJson: async () => {
+    await get().saveCurrentProjectToDb();
+    const id = get().activeProjectId;
+    if (!id) return;
+    const record = await getSavedProject(id);
+    if (!record) return;
+    const json = serializeProjectBundle(record);
+    const slug = record.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "project";
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${slug}.o3d.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    get().showToast(`Exported ${slug}.o3d.json`);
+  },
+
+  importProjectJson: async (rawJson) => {
+    try {
+      const record = parseProjectBundle(rawJson);
+      await putSavedProject(record);
+      await get().refreshProjectLibrary();
+      await get().openSavedProject(record.id);
+    } catch (err) {
+      get().showToast(`Import failed: ${err instanceof Error ? err.message : "invalid project file"}`);
+    }
+  },
 
   toggleBodyHidden: (bodyId) =>
     set((state) => ({
@@ -1372,7 +1738,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         sessionStorage.removeItem(SESSION_STORAGE_KEY);
         return;
       }
-      // Strip bulky base64 image previews so sessionStorage never blows its ~5 MB quota.
+      // Persist durable copy (including full version history & pins) into IndexedDB
+      void get().saveCurrentProjectToDb();
+
+      // Also keep compact sessionStorage mirror for instant same-tab refresh recovery
       const compactChat = st.chatMessages.slice(-40).map((m) => ({
         ...m,
         attachments: undefined,
@@ -1387,6 +1756,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       }));
       const snapshot = {
         activeView: st.activeView,
+        activeProjectId: st.activeProjectId,
         assemblyId: st.assemblyId,
         customSpec: st.customSpec,
         projectTitle: st.projectTitle,
@@ -1394,6 +1764,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         params: st.params,
         paramDefs: st.paramDefs,
         suppressedFeatures: st.suppressedFeatures,
+        versions: st.versions.slice(-20),
+        activeVersion: st.activeVersion,
         chatMessages: compactChat,
       };
       sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(snapshot));
@@ -1404,10 +1776,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   hydrateSessionFromStorage: async () => {
     try {
+      await get().refreshProjectLibrary();
       const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
-      if (!raw) return;
+      if (!raw) {
+        // Session tab was reopened: keep Home view, projects remain available in My Projects
+        const lastId = getLastActiveProjectId();
+        if (lastId) set({ activeProjectId: lastId });
+        return;
+      }
       const saved = JSON.parse(raw) as {
         activeView?: "home" | "workbench";
+        activeProjectId?: string | null;
         assemblyId?: ShowcaseAssemblyId | "custom";
         customSpec?: CustomAssemblySpec | null;
         projectTitle?: string;
@@ -1415,17 +1794,30 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         params?: Record<string, number>;
         paramDefs?: ParamDef[];
         suppressedFeatures?: Record<string, boolean>;
+        versions?: ProjectVersionSnapshot[];
+        activeVersion?: number;
         chatMessages?: ChatMessage[];
       };
       if (saved.activeView !== "workbench") return;
+
+      if (saved.activeProjectId) {
+        const dbRec = await getSavedProject(saved.activeProjectId);
+        if (dbRec) {
+          await get().openSavedProject(dbRec.id);
+          return;
+        }
+      }
 
       if (saved.assemblyId && saved.assemblyId !== "custom") {
         await get().loadShowcaseAssembly(saved.assemblyId);
         set((state) => ({
           activeView: "workbench",
+          activeProjectId: saved.activeProjectId ?? createProjectId(),
           mode: saved.mode ?? "editor",
           params: saved.params ? { ...state.params, ...saved.params } : state.params,
           suppressedFeatures: saved.suppressedFeatures ?? {},
+          versions: saved.versions && saved.versions.length > 0 ? saved.versions : state.versions,
+          activeVersion: saved.activeVersion ?? state.activeVersion,
           chatMessages:
             saved.chatMessages && saved.chatMessages.length > 0
               ? saved.chatMessages
@@ -1435,10 +1827,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         get().setCustomAssembly(saved.customSpec);
         set((state) => ({
           activeView: "workbench",
+          activeProjectId: saved.activeProjectId ?? createProjectId(),
           mode: saved.mode === "stress_test" ? "editor" : (saved.mode ?? "editor"),
           projectTitle: saved.projectTitle || saved.customSpec?.title || state.projectTitle,
           params: saved.params ? { ...state.params, ...saved.params } : state.params,
           suppressedFeatures: saved.suppressedFeatures ?? {},
+          versions: saved.versions && saved.versions.length > 0 ? saved.versions : state.versions,
+          activeVersion: saved.activeVersion ?? state.activeVersion,
           chatMessages: saved.chatMessages ?? [],
         }));
       }
@@ -1452,12 +1847,29 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set((state) => {
       const snap = state.versions.find((s) => s.version === v);
       if (!snap) return state;
+      const nextUndo = pushUndoSnapshot(
+        state.undoState,
+        {
+          kind: "version",
+          label: `Switch to ${snap.label}`,
+          timestamp: Date.now(),
+          activeVersion: state.activeVersion,
+          params: state.params,
+          suppressedFeatures: state.suppressedFeatures,
+          customSpec: state.customSpec,
+        },
+        false,
+      );
       return {
         params: { ...snap.params },
         suppressedFeatures: { ...snap.suppressedFeatures },
         customSpec: snap.customSpec !== undefined ? snap.customSpec : state.customSpec,
         activeVersion: v,
         comparingVersion: null,
+        undoState: { ...nextUndo, hasUnsavedDraft: false },
+        hasUnsavedDraft: false,
+        canUndo: nextUndo.past.length > 0,
+        canRedo: nextUndo.future.length > 0,
       };
     }),
 

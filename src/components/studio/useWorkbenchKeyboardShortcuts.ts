@@ -27,6 +27,27 @@ export function useWorkbenchKeyboardShortcuts() {
 
       const st = useWorkbenchStore.getState();
 
+      // Two-layer Undo / Redo (Cmd+Z / Shift+Cmd+Z / Ctrl+Y)
+      if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+        const lower = e.key.toLowerCase();
+        if (lower === "z") {
+          e.preventDefault();
+          if (e.shiftKey) st.redo();
+          else st.undo();
+          return;
+        }
+        if (lower === "y") {
+          e.preventDefault();
+          st.redo();
+          return;
+        }
+        if (lower === "s" && st.hasUnsavedDraft) {
+          e.preventDefault();
+          st.commitUnsavedDraft();
+          return;
+        }
+      }
+
       if (e.key === "Escape") {
         st.setActiveTool("select");
         st.setSelectedBody(null);

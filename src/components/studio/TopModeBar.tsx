@@ -10,6 +10,7 @@ import {
   Activity,
   ChevronDown,
   FileUp,
+  FolderOpen,
   Github,
   Hammer,
   History,
@@ -18,10 +19,14 @@ import {
   MoreHorizontal,
   Play,
   Plus,
+  Redo2,
+  RotateCcw,
+  Save,
   Settings,
   Share2,
   SlidersHorizontal,
   Sparkles,
+  Undo2,
 } from "lucide-react";
 import { useWorkbenchStore, type WorkspaceMode } from "@/stores/useWorkbenchStore";
 import { SHOWCASE_ASSEMBLIES, type ShowcaseAssemblyId } from "@/lib/kernel/showcase-assemblies";
@@ -48,6 +53,15 @@ export function TopModeBar() {
   const showToast = useWorkbenchStore((s) => s.showToast);
   const setComposerPrefill = useWorkbenchStore((s) => s.setComposerPrefill);
   const byok = useWorkbenchStore((s) => s.byok);
+  const projectsDrawerOpen = useWorkbenchStore((s) => s.projectsDrawerOpen);
+  const setProjectsDrawerOpen = useWorkbenchStore((s) => s.setProjectsDrawerOpen);
+  const hasUnsavedDraft = useWorkbenchStore((s) => s.hasUnsavedDraft);
+  const canUndo = useWorkbenchStore((s) => s.canUndo);
+  const canRedo = useWorkbenchStore((s) => s.canRedo);
+  const undo = useWorkbenchStore((s) => s.undo);
+  const redo = useWorkbenchStore((s) => s.redo);
+  const commitUnsavedDraft = useWorkbenchStore((s) => s.commitUnsavedDraft);
+  const discardUnsavedDraft = useWorkbenchStore((s) => s.discardUnsavedDraft);
 
   const [newViewOpen, setNewViewOpen] = useState(false);
   const [showcaseOpen, setShowcaseOpen] = useState(false);
@@ -107,6 +121,20 @@ export function TopModeBar() {
         >
           <IsoLogoMark className="h-[18px] w-[18px] shrink-0" />
           <span className="hidden @[1180px]:inline">New</span>
+        </button>
+        <button
+          type="button"
+          data-testid="projects-btn"
+          onClick={() => setProjectsDrawerOpen(!projectsDrawerOpen)}
+          title="My Projects — local IndexedDB library & .o3d.json backup"
+          className={`flex h-7 shrink-0 items-center gap-1 rounded-lg px-1.5 text-[12px] font-medium transition ${
+            projectsDrawerOpen
+              ? "bg-[#e7f2fc] text-[#257de0] ring-1 ring-[#257de0]/30"
+              : "text-[#000000aa] hover:bg-black/5"
+          }`}
+        >
+          <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+          <span className="hidden @[1240px]:inline">Projects</span>
         </button>
         <div className="hidden @[400px]:block h-5 w-px shrink-0 bg-black/10" />
 
@@ -306,8 +334,55 @@ export function TopModeBar() {
         </div>
       </div>
 
-      {/* Right: Version vN + 3D Pin (>=620px container) + API Key + (Inline secondary OR More menu) + Download */}
+      {/* Right: Unsaved Save/Reset + Undo/Redo + Version vN + 3D Pin + API Key + Download */}
       <div className="flex shrink-0 items-center gap-1">
+        {hasUnsavedDraft && (
+          <div className="hidden @[720px]:flex items-center gap-0.5 rounded-lg border border-[#d97757]/35 bg-[#fff8f5] px-1 py-0.5">
+            <button
+              type="button"
+              data-testid="commit-draft-btn"
+              onClick={() => commitUnsavedDraft()}
+              title="Save unsaved slider/feature edits as a new version (⌘S)"
+              className="flex h-6 items-center gap-1 rounded-md bg-[#d97757] px-2 text-[11px] font-semibold text-white hover:bg-[#c56647]"
+            >
+              <Save className="h-3 w-3" />
+              <span>Save</span>
+            </button>
+            <button
+              type="button"
+              data-testid="discard-draft-btn"
+              onClick={() => discardUnsavedDraft()}
+              title="Reset unsaved edits back to current version"
+              className="flex h-6 w-6 items-center justify-center rounded-md text-[#00000088] hover:bg-black/8"
+            >
+              <RotateCcw className="h-3 w-3" />
+            </button>
+          </div>
+        )}
+
+        <div className="hidden @[860px]:flex items-center gap-0.5">
+          <button
+            type="button"
+            data-testid="undo-btn"
+            disabled={!canUndo}
+            onClick={undo}
+            title="Undo (⌘Z)"
+            className="flex h-7 w-7 items-center justify-center rounded-lg text-[#000000aa] hover:bg-black/5 disabled:opacity-30"
+          >
+            <Undo2 className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            data-testid="redo-btn"
+            disabled={!canRedo}
+            onClick={redo}
+            title="Redo (⇧⌘Z)"
+            className="flex h-7 w-7 items-center justify-center rounded-lg text-[#000000aa] hover:bg-black/5 disabled:opacity-30"
+          >
+            <Redo2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
         <button
           type="button"
           data-testid="versions-btn"

@@ -28,6 +28,7 @@ import {
 import { PartsTreeDrawer } from "@/components/studio/PartsTreeDrawer";
 import { FeatureTimelineBar } from "@/components/studio/FeatureTimelineBar";
 import { VersionHistoryDrawer } from "@/components/studio/VersionHistoryDrawer";
+import { ProjectsDrawer } from "@/components/studio/ProjectsDrawer";
 import { HowToPrintModal } from "@/components/studio/ExportMenu";
 import { BuildItOverlayUI } from "@/components/simulation/BuildItStudio";
 import { TryItOverlayUI } from "@/components/simulation/TryItSandbox";
@@ -407,6 +408,7 @@ function WorkbenchView() {
           <PartsTreeDrawer />
           <FeatureTimelineBar />
           <VersionHistoryDrawer />
+          <ProjectsDrawer />
           <TryItOverlayUI />
           <BuildItOverlayUI />
           <StressTestPanel />

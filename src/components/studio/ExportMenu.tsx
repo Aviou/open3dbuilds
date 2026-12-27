@@ -137,6 +137,9 @@ export function ExportMenu({
 
   const handleExport = (fmt: "3mf" | "stl" | "shop_zip" | "step") => {
     setOpen(false);
+    if (useWorkbenchStore.getState().hasUnsavedDraft) {
+      useWorkbenchStore.getState().commitUnsavedDraft("Auto-saved before export");
+    }
     const exportInstances = instancesForExport(fmt);
     if (parts.length === 0 || exportInstances.length === 0) {
       showToast("No geometry ready to export yet.");
