@@ -16,6 +16,8 @@ export interface BridgePinNote {
   text: string;
   /** Where on the model the note was placed, in mm. */
   position?: [number, number, number];
+  /** Outward surface normal at the hit point, unit length. */
+  normal?: [number, number, number];
   partName?: string;
   /** Set once the agent answers. */
   reply?: string;

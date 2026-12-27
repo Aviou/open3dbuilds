@@ -2259,6 +2259,57 @@ function buildWorldManifoldForPrim(
         sph = scaled;
       }
       local = sph;
+    } else if (prim.kind === "sdf_gyroid") {
+      if (typeof Manifold.levelSet === "function") {
+        // Real triply-periodic minimal surface (TPMS) gyroid lattice bounded to [sx, sy, sz]
+        const cellPitch = Math.max(5, Math.min(20, Math.min(sx, sy, sz) / 2.8));
+        const kFreq = (Math.PI * 2) / cellPitch;
+        const wallBias = 0.42; // controls gyroid wall thickness (~35-40% volume fraction)
+        const hx = sx * 0.5;
+        const hy = sy * 0.5;
+        const hz = sz * 0.5;
+        const edgeLen = Math.max(1.2, Math.min(3.5, Math.max(sx, sy, sz) / (segs >= 40 ? 22 : 14)));
+        try {
+          const pad = edgeLen * 1.5;
+          const lattice = Manifold.levelSet(
+            ([x, y, z]) => {
+              const g =
+                Math.sin(kFreq * x) * Math.cos(kFreq * y) +
+                Math.sin(kFreq * y) * Math.cos(kFreq * z) +
+                Math.sin(kFreq * z) * Math.cos(kFreq * x);
+              const gyroidSdf = wallBias - Math.abs(g);
+              const boxSdf = Math.min(hx - Math.abs(x), hy - Math.abs(y), hz - Math.abs(z));
+              return Math.min(gyroidSdf, boxSdf);
+            },
+            { min: [-hx - pad, -hy - pad, -hz - pad], max: [hx + pad, hy + pad, hz + pad] },
+            edgeLen,
+            0,
+          );
+          if (lattice && !lattice.isEmpty?.()) {
+            const clipBox = Manifold.cube([sx, sy, sz], true);
+            const clipped = lattice.intersect(clipBox);
+            lattice.delete();
+            clipBox.delete();
+            if (!clipped.isEmpty?.()) {
+              local = clipped;
+            } else {
+              clipped.delete();
+            }
+          } else {
+            lattice?.delete();
+          }
+        } catch {
+          local = null;
+        }
+      }
+      if (!local) {
+        diagnostics?.push({
+          severity: "warning",
+          code: "GYROID_FALLBACK",
+          message: `sdf_gyroid "${prim.name}" could not evaluate Manifold.levelSet — fell back to bounding box.`,
+        });
+        local = Manifold.cube([sx, sy, sz], true);
+      }
     } else if (prim.kind === "box" && (isSubtractor || !hasEdgeFinish)) {
       local = Manifold.cube([sx, sy, sz], true);
     } else {
@@ -2478,19 +2529,31 @@ export function buildCustomAssembly(
       }
 
       const hasShellModifier = group.primitives.some((p) => Boolean(p.shellThicknessMm && p.shellThicknessMm > 0));
-      const hasComplexPolygon = group.primitives.some((p) => p.kind === "extrude_polygon");
+      const hasComplexPolygon = group.primitives.some((p) => p.kind === "extrude_polygon" || p.kind === "sdf_gyroid");
+      const activeAddPrims = group.primitives.filter(
+        (p) => !suppressed[`${group.groupId}:add:${p.id}`] && !suppressed[p.id],
+      );
+      const activeBoolIndices = matchingBoolIndices.filter((sIdx) => {
+        const bp = boolPrims[sIdx].prim;
+        return !suppressed[`${group.groupId}:bool:${bp.id}:${sIdx}`] && !suppressed[bp.id];
+      });
+      if (activeAddPrims.length === 0) continue;
+
+      const anySuppressed =
+        activeAddPrims.length !== group.primitives.length || activeBoolIndices.length !== matchingBoolIndices.length;
       const needsManifold =
-        (!isSingle || hasShellModifier || hasComplexPolygon || matchingBoolIndices.length > 0) && Boolean(manifoldApi);
-      const groupProcess = inferCustomPartProcess(group.primitives);
+        (!isSingle || hasShellModifier || hasComplexPolygon || activeBoolIndices.length > 0) && Boolean(manifoldApi);
+      const groupProcess = inferCustomPartProcess(activeAddPrims);
       const cacheKey = partCache
         ? `cpart:${fnv1a32(
             JSON.stringify({
               id: group.groupId,
-              prims: group.primitives,
-              bools: matchingBoolIndices.map((idx) => boolPrims[idx].prim),
+              prims: activeAddPrims,
+              bools: activeBoolIndices.map((idx) => boolPrims[idx].prim),
               scaleFactor,
               segs,
               needsManifold,
+              anySuppressed,
             }),
           )}`
         : null;
@@ -2520,7 +2583,7 @@ export function buildCustomAssembly(
       // inside an enclosure cavity are never wiped out!).
       const primScopedBools = new Map<string, number[]>();
       const groupScopedBools: number[] = [];
-      for (const sIdx of matchingBoolIndices) {
+      for (const sIdx of activeBoolIndices) {
         const subPrim = boolPrims[sIdx].prim;
         if (isPrimitiveScopedBoolean(subPrim, group)) {
           for (const targetId of subPrim.targetIds ?? []) {
@@ -2544,7 +2607,7 @@ export function buildCustomAssembly(
       if (needsManifold && manifoldApi) {
         let currentSolid: ManifoldObj | null = null;
         try {
-          for (const prim of group.primitives) {
+          for (const prim of activeAddPrims) {
             let partSolid = buildWorldManifoldForPrim(prim, scaleFactor, segs, manifoldApi, false, diagnostics);
             if (!partSolid) continue;
 
@@ -2617,15 +2680,16 @@ export function buildCustomAssembly(
       }
 
       if (!raw) {
-        if (isSingle) {
-          const sx = Math.max(0.5, (primary.size[0] || 20) * scaleFactor);
-          const sy = Math.max(0.5, (primary.size[1] || 20) * scaleFactor);
-          const sz = Math.max(0.5, (primary.size[2] || 20) * scaleFactor);
-          raw = buildCenteredPrimitiveRaw(primary, sx, sy, sz, segs, false, scaleFactor);
+        if (activeAddPrims.length === 1 && isSingle) {
+          const onlyPrim = activeAddPrims[0];
+          const sx = Math.max(0.5, (onlyPrim.size[0] || 20) * scaleFactor);
+          const sy = Math.max(0.5, (onlyPrim.size[1] || 20) * scaleFactor);
+          const sz = Math.max(0.5, (onlyPrim.size[2] || 20) * scaleFactor);
+          raw = buildCenteredPrimitiveRaw(onlyPrim, sx, sy, sz, segs, false, scaleFactor);
         } else {
           // Procedural fallback merge when Manifold WASM is unavailable
           const merged = createEmptyRaw();
-          for (const prim of group.primitives) {
+          for (const prim of activeAddPrims) {
             const sx = Math.max(0.5, (prim.size[0] || 20) * scaleFactor);
             const sy = Math.max(0.5, (prim.size[1] || 20) * scaleFactor);
             const sz = Math.max(0.5, (prim.size[2] || 20) * scaleFactor);
@@ -2669,26 +2733,32 @@ export function buildCustomAssembly(
 
       // Attach real feature list reflecting the actual primitives & cuts in this custom part
       built.part.features = [
-        ...group.primitives.map((p, idx) => ({
-          id: `${group.groupId}:add:${p.id}`,
-          index: idx + 1,
-          name: p.name,
-          op: (p.kind === "revolve_profile" || p.kind === "cylinder" || p.kind === "cone"
-            ? "Revolve"
-            : p.kind === "spur_gear"
-              ? "Pattern"
-              : "Extrude") as PackedPartMesh["features"][number]["op"],
-          suppressed: false,
-          summary: `${p.size[0].toFixed(0)} × ${p.size[1].toFixed(0)} × ${p.size[2].toFixed(0)} mm`,
-        })),
+        ...group.primitives.map((p, idx) => {
+          const fid = `${group.groupId}:add:${p.id}`;
+          return {
+            id: fid,
+            index: idx + 1,
+            name: p.name,
+            op: (p.kind === "revolve_profile" || p.kind === "cylinder" || p.kind === "cone"
+              ? "Revolve"
+              : p.kind === "spur_gear"
+                ? "Pattern"
+                : p.kind === "sdf_gyroid"
+                  ? "Sculpt"
+                  : "Extrude") as PackedPartMesh["features"][number]["op"],
+            suppressed: Boolean(suppressed[fid] || suppressed[p.id]),
+            summary: `${p.size[0].toFixed(0)} × ${p.size[1].toFixed(0)} × ${p.size[2].toFixed(0)} mm`,
+          };
+        }),
         ...matchingBoolIndices.map((sIdx, idx) => {
           const bp = boolPrims[sIdx].prim;
+          const fid = `${group.groupId}:bool:${bp.id}:${sIdx}`;
           return {
-            id: `${group.groupId}:bool:${bp.id}:${sIdx}`,
+            id: fid,
             index: group.primitives.length + idx + 1,
             name: bp.name,
             op: (bp.kind === "cylinder" ? "Hole" : "Cut") as PackedPartMesh["features"][number]["op"],
-            suppressed: false,
+            suppressed: Boolean(suppressed[fid] || suppressed[bp.id]),
             summary: `${bp.operation === "intersect" ? "Intersect" : "Cut"} ${bp.size[0].toFixed(1)} × ${bp.size[1].toFixed(1)} × ${bp.size[2].toFixed(1)} mm`,
           };
         }),

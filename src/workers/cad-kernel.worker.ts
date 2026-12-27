@@ -38,6 +38,11 @@ import {
 import { translateKernelError } from "@/lib/kernel/error-translator";
 
 const dagCache = new ContentAddressedDagCache<PackedPartMesh>(256 * 1024 * 1024);
+/** Cached build metadata (partIds + instances + diagnostics) keyed by build signature so showcase hits skip `runAssembly`. */
+const assemblyPlanCache = new Map<
+  string,
+  { partIds: string[]; instances: PartInstance[]; diagnostics: KernelBuildResponse["diagnostics"] }
+>();
 
 const WASM_CDN_URLS = {
   manifold: "https://cdn.jsdelivr.net/npm/manifold-3d@3.5.5/manifold.wasm",
@@ -398,29 +403,69 @@ self.onmessage = async (event: MessageEvent<KernelWorkerRequest>) => {
       }),
     );
 
-    const built = runAssembly(
-      req.assemblyId,
-      req.customSpec ?? null,
-      req.params,
-      req.suppressedFeatures,
-      req.quality,
-      mApi,
-    );
-    const parts: PackedPartMesh[] = built.parts;
-    const instances: PartInstance[] = built.instances;
-    const diagnostics: KernelBuildResponse["diagnostics"] = built.diagnostics;
+    // Check full-assembly DAG cache BEFORE calling runAssembly so repeated showcase/custom
+    // builds with identical parameters return cached geometry without rebuilding meshes.
+    const cachedPlan = assemblyPlanCache.get(cacheSignature);
+    let resolvedParts: PackedPartMesh[] = [];
+    let instances: PartInstance[] = [];
+    let diagnostics: KernelBuildResponse["diagnostics"] = [];
 
-    // L1/L3 DAG cache lookup/insert per part
-    const resolvedParts: PackedPartMesh[] = [];
-    for (const part of parts) {
-      const partKey = `${cacheSignature}:${part.partId}`;
-      const cached = dagCache.get(partKey);
-      if (cached) {
-        resolvedParts.push(clonePackedPartForTransfer(cached));
-      } else {
-        dagCache.set(partKey, part, estimatePartBytes(part));
-        resolvedParts.push(clonePackedPartForTransfer(part));
+    if (cachedPlan) {
+      const hitParts: PackedPartMesh[] = [];
+      let allPartsCached = true;
+      for (const pid of cachedPlan.partIds) {
+        const cached = dagCache.get(`${cacheSignature}:${pid}`);
+        if (!cached) {
+          allPartsCached = false;
+          break;
+        }
+        hitParts.push(clonePackedPartForTransfer(cached));
       }
+      if (allPartsCached) {
+        resolvedParts = hitParts;
+        instances = cachedPlan.instances.map((inst) => ({
+          ...inst,
+          matrix16: new Float32Array(inst.matrix16),
+        }));
+        diagnostics = cachedPlan.diagnostics;
+      }
+    }
+
+    if (resolvedParts.length === 0) {
+      const built = runAssembly(
+        req.assemblyId,
+        req.customSpec ?? null,
+        req.params,
+        req.suppressedFeatures,
+        req.quality,
+        mApi,
+      );
+      instances = built.instances;
+      diagnostics = built.diagnostics;
+
+      for (const part of built.parts) {
+        const partKey = `${cacheSignature}:${part.partId}`;
+        const cached = dagCache.get(partKey);
+        if (cached) {
+          resolvedParts.push(clonePackedPartForTransfer(cached));
+        } else {
+          dagCache.set(partKey, part, estimatePartBytes(part));
+          resolvedParts.push(clonePackedPartForTransfer(part));
+        }
+      }
+
+      if (assemblyPlanCache.size > 48) {
+        const oldest = assemblyPlanCache.keys().next().value;
+        if (oldest !== undefined) assemblyPlanCache.delete(oldest);
+      }
+      assemblyPlanCache.set(cacheSignature, {
+        partIds: built.parts.map((p) => p.partId),
+        instances: built.instances.map((inst) => ({
+          ...inst,
+          matrix16: new Float32Array(inst.matrix16),
+        })),
+        diagnostics: built.diagnostics,
+      });
     }
 
     const overallBbox = computeOverallBBox(resolvedParts, instances);

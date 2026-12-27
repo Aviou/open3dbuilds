@@ -78,7 +78,7 @@ bed at Z = 0.
     {
       "id": "cable-slot", "name": "Cable slot", "kind": "cylinder",
       "operation": "subtract",
-      "position": [0, -70, 6], "size": [9, 20, 0],
+      "position": [0, -70, 6], "size": [18, 18, 24],
       "rotationDeg": [90, 0, 0],
       "colorHex": "#c4694b"
     }
@@ -86,14 +86,16 @@ bed at Z = 0.
 }
 ```
 
-- `kind`: `box`, `rounded_box`, `cylinder`, `sphere`, `capsule`, `torus`, `cone`, `sdf_gyroid`.
-- `size` is `[w, d, h]` for boxes, and `[radius, height, bevel]` for cylinders, capsules and
-  cones.
-- `position` is the primitive's **centre**, except that a part resting on the bed should have
-  its centre at half its height.
-- `operation: "subtract"` cuts the primitive out of the solids it overlaps — this is how you
-  make holes, slots and pockets.
+- `kind`:
+  - Core solids: `box`, `rounded_box`, `cylinder`, `cone`, `sphere`, `capsule`, `torus`, `sdf_gyroid` (TPMS gyroid lattice).
+  - 2D profiles: `extrude_polygon` (`profile2d` + optional `holes2d`), `revolve_profile` (`profile2d` as `[radius, z]` pairs).
+  - Mechanical library: `spur_gear` (`teeth`, `moduleMm`, `boreDiameter`, `backlashMm`), `helical_thread` (`pitchMm`), `pcb_standoff`, `vent_grille`, `bolt_pattern`, `snap_clip`, `hinge_joint`.
+- `size` is `[widthX, depthY, heightZ]` in millimetres for boxes and `[diameterX, diameterY, heightZ]` for cylinders, capsules, spheres, and cones (for `cone`, `size[0]` is bottom diameter, `size[1]` is top diameter, `size[2]` is height).
+- `position` is the primitive's **centre**, so a part resting on the bed at `Z = 0` has `position[2] = heightZ / 2`.
+- `operation`: `"add"` (default), `"subtract"` (holes/slots/pockets), or `"intersect"`. Use `targetIds` to scope a cut to specific primitives or a `partGroup`.
+- Modifiers & parametric helpers: `partGroup` (monolithic union group), `bevel` / `filletMm` / `chamferMm`, `shellThicknessMm` + `shellOpenFace` (`top`/`bottom`/`front`/`back`/`left`/`right`), `sizeExpr` / `positionExpr` (safe arithmetic formulas over `params`), and `repeat` (linear/polar array up to 36 copies).
 - `params` are sliders the user can drag afterwards. Always include at least `scale`.
+- Pin notes include both `position` (`[x, y, z]` mm) and `normal` (`[nx, ny, nz]` outward face normal) so you know which face side the user clicked.
 
 ## Rules worth following
 

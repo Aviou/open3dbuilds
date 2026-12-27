@@ -50,6 +50,14 @@ export default function Open3DBuildsHomeRoute() {
   useEffect(() => {
     hydrateByokFromStorage();
     void hydrateSessionFromStorage();
+    // If opened via `?bridge=<id>` from the local MCP server / CLI, enter the workbench
+    // immediately so `useBridgeSession()` mounts and attaches to the live bridge session.
+    if (typeof window !== "undefined") {
+      const bridgeId = new URLSearchParams(window.location.search).get("bridge");
+      if (bridgeId) {
+        useWorkbenchStore.setState({ activeView: "workbench", mode: "editor" });
+      }
+    }
   }, [hydrateByokFromStorage, hydrateSessionFromStorage]);
 
   return (

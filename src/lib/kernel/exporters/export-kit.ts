@@ -6,7 +6,7 @@
 // menu uses, so the kit is not a lesser copy of the real output.
 
 import { strToU8, zipSync } from "fflate";
-import type { PackedPartMesh, PartInstance } from "@/workers/protocol";
+import type { BedPlacement, PackedPartMesh, PartInstance } from "@/workers/protocol";
 import type { BomItem, BuildStepSpec } from "@/lib/kernel/showcase-assemblies";
 import { buildBinaryStl, matrixDet3 } from "./export-stl";
 import { buildMultiSlicer3mf } from "./export-3mf";
@@ -97,6 +97,8 @@ export interface KitOptions {
   projectTitle: string;
   printerName: string;
   bedSizeMm: [number, number];
+  placements?: BedPlacement[];
+  excludeZones?: Array<[number, number, number, number]>;
   buildSteps?: BuildStepSpec[];
   bom?: BomItem[];
   overallBbox: [number, number, number, number, number, number];
@@ -247,6 +249,8 @@ export function buildOfflineKitZip(
   files["files/plate-01.3mf"] = buildMultiSlicer3mf(opts.projectTitle, parts, printInstances, {
     bedSizeMm: opts.bedSizeMm,
     printerName: opts.printerName,
+    placements: opts.placements,
+    excludeZones: opts.excludeZones,
   });
   try {
     files["files/assembly.step"] = buildStepAp242(opts.projectTitle, parts, stepInstances);

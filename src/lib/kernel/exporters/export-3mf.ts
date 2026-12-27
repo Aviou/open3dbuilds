@@ -3,7 +3,8 @@
 // Bambu Studio / OrcaSlicer, PrusaSlicer / SuperSlicer, and UltiMaker Cura.
 
 import { zipSync, strToU8 } from "fflate";
-import type { PackedPartMesh, PartInstance } from "@/workers/protocol";
+import type { BedPlacement, PackedPartMesh, PartInstance } from "@/workers/protocol";
+import { rectHitsZones, rotatePointXYZ } from "@/lib/kernel/print-check";
 import { matrixDet3 } from "./export-stl";
 
 function escapeXml(str: string): string {
@@ -51,13 +52,22 @@ export function buildMultiSlicer3mf(
   projectTitle: string,
   parts: PackedPartMesh[],
   instances: PartInstance[],
-  options?: { bedSizeMm?: [number, number]; printerName?: string },
+  options?: {
+    bedSizeMm?: [number, number];
+    printerName?: string;
+    placements?: BedPlacement[];
+    excludeZones?: Array<[number, number, number, number]>;
+  },
 ): Uint8Array {
   const partMap = new Map(parts.map((p) => [p.partId, p]));
   const [bedW, bedD] = options?.bedSizeMm ?? [256, 256];
+  const excludeZones = options?.excludeZones ?? [];
+  const placementByBody = new Map((options?.placements ?? []).map((pl) => [pl.bodyId, pl]));
+  const placementByPart = new Map((options?.placements ?? []).map((pl) => [pl.partId, pl]));
   const colorToExtruder = new Map<string, number>();
 
-  // Prepare deduplicated vertex/triangle geometry per instance flattened to Z = 0, then 2D shelf-row pack on bed
+  // Prepare deduplicated vertex/triangle geometry per instance oriented onto Z = 0
+  // (honoring print-check lay-flat rotations, keep-out zones, and multi-plate offsets).
   const placed: PlacedMesh3mf[] = [];
   let plateIndex = 0;
   let cursorX = 16;
@@ -70,6 +80,10 @@ export function buildMultiSlicer3mf(
     const part = partMap.get(inst.partId);
     if (!part) continue;
 
+    const placement = placementByBody.get(inst.bodyId) ?? placementByPart.get(inst.partId);
+    const layFlatRot = placement?.layFlatRotDeg ?? [0, 0, 0];
+    const rotZ = placement?.rotationZDeg ?? 0;
+
     const colorKey = inst.colorHex.toLowerCase();
     let extruder = colorToExtruder.get(colorKey);
     if (!extruder) {
@@ -80,19 +94,17 @@ export function buildMultiSlicer3mf(
     const m = inst.matrix16;
     const flip = matrixDet3(m) < 0;
 
-    // Weld vertices locally in millimeter space and compute local bbox
+    // Weld vertices locally in millimeter space after applying lay-flat + Z rotation
     const vertMap = new Map<string, number>();
     const vertices: number[] = [];
     const triangles: number[] = [];
     let minX = Infinity, minY = Infinity, minZ = Infinity;
     let maxX = -Infinity, maxY = -Infinity;
 
-    // Place on print bed flat (identity rotation except mirror handedness if det < 0)
     const sx = flip ? -1 : 1;
     const getVertIdx = (lx: number, ly: number, lz: number): number => {
-      const x = lx * sx;
-      const y = ly;
-      const z = lz;
+      const [rx, ry, rz] = rotatePointXYZ(lx * sx, ly, lz, layFlatRot);
+      const [x, y, z] = rotZ !== 0 ? rotatePointXYZ(rx, ry, rz, [0, 0, rotZ]) : [rx, ry, rz];
       const k = `${Math.round(x * 1e4)},${Math.round(y * 1e4)},${Math.round(z * 1e4)}`;
       let id = vertMap.get(k);
       if (id === undefined) {
@@ -125,36 +137,69 @@ export function buildMultiSlicer3mf(
 
     const w = Math.max(4, maxX - minX);
     const d = Math.max(4, maxY - minY);
-    if (cursorX + w > bedW - 12 && cursorX > 16) {
-      cursorX = 16;
-      cursorY += rowDepth + gap;
-      rowDepth = 0;
+    let itemPlateIndex: number;
+    let tx: number;
+    let ty: number;
+
+    if (placement && placement.fitsBed && !placement.hitsKeepOut) {
+      itemPlateIndex = placement.plateIndex;
+      const plateOffsetX = itemPlateIndex * (bedW + 40);
+      const bedCenterX = bedW * 0.5 + placement.offsetMm[0];
+      const bedCenterY = bedD * 0.5 + placement.offsetMm[1];
+      tx = plateOffsetX + bedCenterX - (minX + maxX) * 0.5;
+      ty = bedCenterY - (minY + maxY) * 0.5;
+    } else {
+      // Shelf-row pack avoiding printer keep-out zones
+      let guard = 0;
+      for (;;) {
+        if (cursorX + w > bedW - 12 && cursorX > 16) {
+          cursorX = 16;
+          cursorY += rowDepth + gap;
+          rowDepth = 0;
+        }
+        if (cursorY + d > bedD - 12 && (cursorY > 16 || cursorX > 16)) {
+          plateIndex++;
+          cursorX = 16;
+          cursorY = 16;
+          rowDepth = 0;
+        }
+        if (
+          excludeZones.length === 0 ||
+          !rectHitsZones(cursorX, cursorY, cursorX + w, cursorY + d, excludeZones) ||
+          guard++ > 64
+        ) {
+          break;
+        }
+        let nextX = cursorX;
+        for (const z of excludeZones) {
+          const zx1 = Math.max(z[0], z[2]);
+          const zy0 = Math.min(z[1], z[3]);
+          const zy1 = Math.max(z[1], z[3]);
+          if (cursorY < zy1 && cursorY + d > zy0) nextX = Math.max(nextX, zx1 + gap);
+        }
+        cursorX = nextX > cursorX ? nextX : cursorX + gap;
+      }
+      itemPlateIndex = plateIndex;
+      const plateOffsetX = itemPlateIndex * (bedW + 40);
+      tx = plateOffsetX + cursorX - minX;
+      ty = cursorY - minY;
+      cursorX += w + gap;
+      rowDepth = Math.max(rowDepth, d);
     }
-    if (cursorY + d > bedD - 12 && (cursorY > 16 || cursorX > 16)) {
-      plateIndex++;
-      cursorX = 16;
-      cursorY = 16;
-      rowDepth = 0;
-    }
-    const plateOffsetX = plateIndex * (bedW + 40);
-    const tx = plateOffsetX + cursorX - minX;
-    const ty = cursorY - minY;
     const tz = -minZ;
-    cursorX += w + gap;
-    rowDepth = Math.max(rowDepth, d);
 
     placed.push({
       objectId: nextObjId++,
       name: inst.name,
       colorHex: inst.colorHex,
       extruderIndex: extruder,
-      plateIndex,
+      plateIndex: itemPlateIndex,
       vertices,
       triangles,
       walls: part.printSettings.walls,
       infill: part.printSettings.infill,
       layerHeightMm: part.printSettings.layerHeightMm,
-      supports: part.printSettings.supports,
+      supports: placement ? placement.needsSupport || part.printSettings.supports : part.printSettings.supports,
       tx: Number(tx.toFixed(3)),
       ty: Number(ty.toFixed(3)),
       tz: Number(tz.toFixed(3)),

@@ -144,8 +144,11 @@ async function main() {
       const where = Array.isArray(pin.position)
         ? ` @ [${pin.position.map((n) => Number(n).toFixed(1)).join(", ")}] mm`
         : "";
+      const norm = Array.isArray(pin.normal)
+        ? ` n=[${pin.normal.map((n) => Number(n).toFixed(2)).join(", ")}]`
+        : "";
       process.stdout.write(
-        `${pin.resolved ? "[done]" : "[open]"} ${pin.id}${where}${pin.partName ? ` on ${pin.partName}` : ""}\n  ${pin.text}\n${
+        `${pin.resolved ? "[done]" : "[open]"} ${pin.id}${where}${norm}${pin.partName ? ` on ${pin.partName}` : ""}\n  ${pin.text}\n${
           pin.reply ? `  ↳ ${pin.reply}\n` : ""
         }`,
       );

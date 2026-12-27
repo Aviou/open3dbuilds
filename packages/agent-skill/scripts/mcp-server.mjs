@@ -25,7 +25,7 @@ const TOOLS = [
         spec: {
           type: "object",
           description:
-            "CAD DSL assembly spec: { title, params: [{key,label,value,min,max,step,unit}], parts: [...] }.",
+            "CAD DSL assembly spec: { id, title, description, params: [{key,label,value,min,max,step,unit}], primitives: [{id,name,kind,operation?,position,size,rotationDeg?,bevel?,filletMm?,chamferMm?,shellThicknessMm?,partGroup?,targetIds?,colorHex?,material?}] }. Cylinder/cone size is [diameterX, diameterY, heightZ] in mm.",
         },
         title: { type: "string", description: "Human-readable name for this build." },
         session_id: { type: "string", description: "Existing bridge session id." },
@@ -91,6 +91,11 @@ async function bridge(path, init) {
 
 async function callTool(name, args) {
   if (name === "o3d_push_model") {
+    if (!args.spec || !Array.isArray(args.spec.primitives)) {
+      throw new Error(
+        'spec must contain a "primitives" array (not "parts"). See SKILL.md for the CAD DSL schema.',
+      );
+    }
     const body = {
       payload: args.spec,
       title: args.title || args.spec?.title || "Agent build",
@@ -120,7 +125,10 @@ async function callTool(name, args) {
         const where = Array.isArray(p.position)
           ? ` at [${p.position.map((n) => Number(n).toFixed(1)).join(", ")}] mm`
           : "";
-        return `${p.resolved ? "resolved" : "open"} · ${p.id}${where}${
+        const norm = Array.isArray(p.normal)
+          ? ` normal [${p.normal.map((n) => Number(n).toFixed(2)).join(", ")}]`
+          : "";
+        return `${p.resolved ? "resolved" : "open"} · ${p.id}${where}${norm}${
           p.partName ? ` on ${p.partName}` : ""
         }\n  "${p.text}"${p.reply ? `\n  reply: ${p.reply}` : ""}`;
       })

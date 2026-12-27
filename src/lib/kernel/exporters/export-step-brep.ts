@@ -128,7 +128,23 @@ function buildReplicadPrimitive(
   let shape: ReplicadShape | null = null;
 
   if (prim.kind === "cylinder") {
-    shape = replicad.makeCylinder(sx * 0.5, sz, [0, 0, -sz * 0.5], [0, 0, 1]);
+    if (Math.abs(sy - sx) > 0.1) {
+      // Elliptical cylinder: approximate cleanly with a 48-segment closed ellipse extrusion
+      // instead of silently collapsing sy onto sx.
+      const rx = sx * 0.5;
+      const ry = sy * 0.5;
+      const pts: Array<[number, number]> = [];
+      for (let k = 0; k < 48; k++) {
+        const a = (k / 48) * Math.PI * 2;
+        pts.push([Math.cos(a) * rx, Math.sin(a) * ry]);
+      }
+      const ellipseDraw = drawClosedPolygon(replicad, pts);
+      if (ellipseDraw) {
+        shape = ellipseDraw.sketchOnPlane("XY", -sz * 0.5).extrude(sz);
+      }
+    } else {
+      shape = replicad.makeCylinder(sx * 0.5, sz, [0, 0, -sz * 0.5], [0, 0, 1]);
+    }
   } else if (prim.kind === "cone") {
     const rBot = Math.max(0.2, sx * 0.5);
     const rawTopDia = prim.size[1] ?? sx * 0.5;
@@ -145,6 +161,12 @@ function buildReplicadPrimitive(
       .sketchOnPlane("XZ")
       .revolve([0, 0, 1]);
   } else if (prim.kind === "sphere") {
+    if (Math.abs(sy - sx) > 0.1 || Math.abs(sz - sx) > 0.1) {
+      warnings.push(
+        `Ellipsoid "${prim.name}" (${sx.toFixed(1)}×${sy.toFixed(1)}×${sz.toFixed(1)} mm) requires faceted mesh STEP fallback to preserve non-uniform axes.`,
+      );
+      return null;
+    }
     shape = replicad.makeSphere(sx * 0.5);
   } else if (prim.kind === "capsule") {
     const rad = Math.min(sx, sy) * 0.5;
@@ -368,7 +390,11 @@ export async function exportCustomSpecToAnalyticStep(
     let solid: ReplicadShape | null = null;
     for (const prim of group.primitives) {
       let partShape = buildReplicadPrimitive(replicad, prim, scaleFactor, false, warnings);
-      if (!partShape) continue;
+      if (!partShape) {
+        throw new Error(
+          `Part group "${group.name}" contains "${prim.name}" (${prim.kind}) which cannot be represented as analytic B-Rep — falling back to watertight faceted AP242 STEP.`,
+        );
+      }
       for (const tool of primTools.get(prim.id) ?? []) {
         if (!tool.shape) continue;
         try {

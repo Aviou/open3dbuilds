@@ -65,18 +65,43 @@ export function useBridgeSession(): void {
       }
     };
 
-    // Publish whatever the person has pinned, so the agent can read and answer it.
+    const pinTimestamps = new Map<string, number>();
+
+    // Publish whatever the person has pinned and all build/overlap/print/limit diagnostics,
+    // so the agent can read and answer them cleanly.
     const unsubscribe = useWorkbenchStore.subscribe((state) => {
-      const pins = state.pinNotes.map((p) => ({
-        id: p.id,
-        text: p.text,
-        position: p.point,
-        partName: p.partLabel,
-        reply: p.reply,
-        resolved: p.status === "resolved",
-        createdAt: Date.parse(p.createdAt) || Date.now(),
-      }));
-      const diagnostics = state.diagnostics.map((d) => `[${d.severity}] ${d.message}`);
+      const pins = state.pinNotes.map((p) => {
+        let ts = pinTimestamps.get(p.id);
+        if (ts === undefined) {
+          const parsed = Date.parse(p.createdAt);
+          ts = Number.isFinite(parsed) ? parsed : Date.now();
+          pinTimestamps.set(p.id, ts);
+        }
+        return {
+          id: p.id,
+          text: p.text,
+          position: p.point,
+          normal: p.normal,
+          partName: p.partLabel,
+          reply: p.reply,
+          resolved: p.status === "resolved",
+          createdAt: ts,
+        };
+      });
+      const limitFailures = state.limitGuard.results
+        .filter((r) => !r.minOk || !r.maxOk)
+        .map(
+          (r) =>
+            `[limit] Parameter "${r.label}" (${r.key}) failed bounds check (safe range ${r.safeMin}..${r.safeMax}${r.error ? `: ${r.error}` : ""})`,
+        );
+      const diagnostics = [
+        ...state.diagnostics.map((d) => `[${d.severity}] ${d.message}`),
+        ...state.overlapHits.map(
+          (h) => `[overlap] ${h.bodyA} vs ${h.bodyB} (${h.depthMm.toFixed(2)} mm): ${h.message}`,
+        ),
+        ...state.printWarnings.map((w) => `[print] ${w}`),
+        ...limitFailures,
+      ];
       const signature = JSON.stringify({ pins, diagnostics });
       if (signature === lastPinsRef.current) return;
       lastPinsRef.current = signature;

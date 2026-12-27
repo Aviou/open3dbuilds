@@ -51,8 +51,10 @@ export function ExportMenu({
   const parts = useWorkbenchStore((s) => s.parts);
   const instances = useWorkbenchStore((s) => s.instances);
   const unitSystem = useWorkbenchStore((s) => s.unitSystem);
+  const printerId = useWorkbenchStore((s) => s.printerId);
   const selectedPrinter = useWorkbenchStore((s) => s.selectedPrinter);
   const printerBedMm = useWorkbenchStore((s) => s.printerBedMm);
+  const printPlacements = useWorkbenchStore((s) => s.printPlacements);
   const overallBbox = useWorkbenchStore((s) => s.overallBbox);
   const totalMassGrams = useWorkbenchStore((s) => s.totalMassGrams);
   const showToast = useWorkbenchStore((s) => s.showToast);
@@ -100,6 +102,8 @@ export function ExportMenu({
           projectTitle,
           printerName: selectedPrinter,
           bedSizeMm: printerBedMm,
+          placements: printPlacements,
+          excludeZones: getPrinter(printerId).exclude,
           buildSteps,
           bom,
           overallBbox,
@@ -150,6 +154,8 @@ export function ExportMenu({
         const bytes = buildMultiSlicer3mf(projectTitle, parts, exportInstances, {
           bedSizeMm: printerBedMm,
           printerName: selectedPrinter,
+          placements: printPlacements,
+          excludeZones: getPrinter(printerId).exclude,
         });
         const check = verifyMultiSlicer3mf(bytes, expectedVolumeMm3, printerBedMm);
         downloadBinaryFile(bytes, `${slug}.3mf`, "application/vnd.ms-package.3dmanufacturing-3dmodel+xml");
@@ -359,6 +365,7 @@ export function HowToPrintModal() {
   const printColorMode = useWorkbenchStore((s) => s.printColorMode);
   const setPrintColorMode = useWorkbenchStore((s) => s.setPrintColorMode);
   const overallBbox = useWorkbenchStore((s) => s.overallBbox);
+  const printPlacements = useWorkbenchStore((s) => s.printPlacements);
   const parts = useWorkbenchStore((s) => s.parts);
   const instances = useWorkbenchStore((s) => s.instances);
   const projectTitle = useWorkbenchStore((s) => s.projectTitle);
@@ -378,6 +385,8 @@ export function HowToPrintModal() {
     const bytes = buildMultiSlicer3mf(projectTitle, parts, instances, {
       bedSizeMm: printerBedMm,
       printerName: selectedPrinter,
+      placements: printPlacements,
+      excludeZones: profile.exclude,
     });
     downloadBinaryFile(bytes, `${slug}.3mf`, "application/vnd.ms-package.3dmanufacturing-3dmodel+xml");
     showToast(`Downloaded ${slug}.3mf configured for ${selectedPrinter}`);
