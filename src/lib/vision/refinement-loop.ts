@@ -9,7 +9,12 @@ import { buildByokHeaders } from "@/lib/ai/byok";
 import { sanitizeAiError } from "@/lib/ai/error-sanitize";
 import { pinsForApi, serializeOpenPins } from "@/lib/ai/pin-context";
 import { getCadKernelSupervisor } from "@/lib/kernel/supervisor";
-import { render4ViewContactSheetPng, renderHatchedSectionCutPng } from "./cpu-rasterizer";
+import {
+  render4ViewContactSheetPng,
+  renderExplodedContactViewPng,
+  renderHatchedSectionCutPng,
+  type ViewName,
+} from "./cpu-rasterizer";
 import {
   evaluateDimensionCompliance,
   mergeDimensionConstraints,
@@ -18,6 +23,70 @@ import {
 } from "./view-constraints";
 import type { DesignBlueprint, VisionCritique } from "@/lib/ai/schemas";
 import type { CustomAssemblySpec, PackedPartMesh, PartInstance } from "@/workers/protocol";
+
+/**
+ * Synchronous multi-part interference check used inside the refinement loop so every round's
+ * Vision Critic and next-round CAD Author receive live, non-stale overlap warnings (rather
+ * than waiting on an out-of-band worker tick).
+ */
+export function computeLiveOverlapWarnings(
+  parts: PackedPartMesh[],
+  instances: PartInstance[],
+  toleranceMm = 0.25,
+): Array<{ bodyA: string; bodyB: string; depthMm: number; atMm: [number, number, number]; message: string }> {
+  const partMap = new Map(parts.map((p) => [p.partId, p]));
+  const worldBodies: Array<{ name: string; bodyId: string; bbox: [number, number, number, number, number, number] }> = [];
+  for (const inst of instances) {
+    const part = partMap.get(inst.partId);
+    if (!part || (part.process ?? "print") !== "print") continue;
+    const m = inst.matrix16;
+    const pos = part.positions;
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity;
+    let x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+    for (let i = 0; i < pos.length; i += 3) {
+      const wx = m[0] * pos[i] + m[4] * pos[i + 1] + m[8] * pos[i + 2] + m[12];
+      const wy = m[1] * pos[i] + m[5] * pos[i + 1] + m[9] * pos[i + 2] + m[13];
+      const wz = m[2] * pos[i] + m[6] * pos[i + 1] + m[10] * pos[i + 2] + m[14];
+      if (wx < x0) x0 = wx;
+      if (wy < y0) y0 = wy;
+      if (wz < z0) z0 = wz;
+      if (wx > x1) x1 = wx;
+      if (wy > y1) y1 = wy;
+      if (wz > z1) z1 = wz;
+    }
+    if (Number.isFinite(x0)) {
+      worldBodies.push({ name: inst.name, bodyId: inst.bodyId, bbox: [x0, y0, z0, x1, y1, z1] });
+    }
+  }
+  const hits: Array<{ bodyA: string; bodyB: string; depthMm: number; atMm: [number, number, number]; message: string }> = [];
+  for (let i = 0; i < worldBodies.length; i++) {
+    for (let j = i + 1; j < worldBodies.length; j++) {
+      const a = worldBodies[i];
+      const b = worldBodies[j];
+      if (/pin|hinge/i.test(a.name) || /pin|hinge/i.test(b.name)) continue;
+      const ox = Math.min(a.bbox[3], b.bbox[3]) - Math.max(a.bbox[0], b.bbox[0]);
+      const oy = Math.min(a.bbox[4], b.bbox[4]) - Math.max(a.bbox[1], b.bbox[1]);
+      const oz = Math.min(a.bbox[5], b.bbox[5]) - Math.max(a.bbox[2], b.bbox[2]);
+      const minOverlap = Math.min(ox, oy, oz);
+      if (minOverlap > toleranceMm) {
+        const atMm: [number, number, number] = [
+          Number(((Math.max(a.bbox[0], b.bbox[0]) + Math.min(a.bbox[3], b.bbox[3])) * 0.5).toFixed(1)),
+          Number(((Math.max(a.bbox[1], b.bbox[1]) + Math.min(a.bbox[4], b.bbox[4])) * 0.5).toFixed(1)),
+          Number(((Math.max(a.bbox[2], b.bbox[2]) + Math.min(a.bbox[5], b.bbox[5])) * 0.5).toFixed(1)),
+        ];
+        hits.push({
+          bodyA: a.name,
+          bodyB: b.name,
+          depthMm: Number(minOverlap.toFixed(2)),
+          atMm,
+          message: `"${a.name}" and "${b.name}" overlap by ${minOverlap.toFixed(1)} mm near [${atMm.join(", ")}] mm.`,
+        });
+        if (hits.length >= 6) return hits;
+      }
+    }
+  }
+  return hits;
+}
 
 /**
  * Deterministically flags unsupported downward-facing overhangs (> 60° from vertical, i.e. nz < -0.5)
@@ -342,8 +411,11 @@ export async function runMultimodalRefinementLoop(
       }
     }
 
-    // 2. Fast Sketcher (<2.5s coarse silhouette) whenever requesting a brand-new object
-    if (looksLikeNewObject) {
+    // 2. Fast Sketcher (<2.5s coarse silhouette) ONLY when a dedicated fast sketcher role
+    // override is configured; otherwise skip the duplicate slow-model call because /api/cad-author
+    // already streams primitives progressively via NDJSON.
+    const hasDedicatedSketcher = Boolean(byok.roleOverrides?.sketcher?.trim());
+    if (looksLikeNewObject && hasDedicatedSketcher) {
       st.setChatBusy(true, "Sketcher generating fast silhouette...");
       st.setAgentCursor({
         active: true,
@@ -377,6 +449,7 @@ export async function runMultimodalRefinementLoop(
     const maxRounds = Math.max(1, Math.min(5, byok.maxVisionRounds || 3));
     let lastCritique: VisionCritique | undefined;
     let lastDimensionFeedback: string[] = [];
+    let lastRoundOverlaps: ReturnType<typeof computeLiveOverlapWarnings> = [];
 
     type VerifiedRoundSnapshot = {
       round: number;
@@ -420,17 +493,22 @@ export async function runMultimodalRefinementLoop(
           .map((d) => d.message),
       ].slice(0, 10);
 
+      const activeOverlaps =
+        lastRoundOverlaps.length > 0
+          ? lastRoundOverlaps
+          : currentState.overlapHits.slice(0, 6).map((h) => ({
+              bodyA: h.bodyA,
+              bodyB: h.bodyB,
+              depthMm: h.depthMm,
+              atMm: h.atMm,
+              message: h.message,
+            }));
+
       const geometryFeedback =
-        !isFreshBuildRound1 && (combinedDiagnostics.length > 0 || currentState.overlapHits.length > 0)
+        !isFreshBuildRound1 && (combinedDiagnostics.length > 0 || activeOverlaps.length > 0)
           ? {
               diagnostics: combinedDiagnostics,
-              overlaps: currentState.overlapHits.slice(0, 6).map((h) => ({
-                bodyA: h.bodyA,
-                bodyB: h.bodyB,
-                depthMm: h.depthMm,
-                atMm: h.atMm,
-                message: h.message,
-              })),
+              overlaps: activeOverlaps,
             }
           : undefined;
 
@@ -755,7 +833,31 @@ export async function runMultimodalRefinementLoop(
       );
       const kernelErrorCount = buildRes.diagnostics.filter((d) => d.severity === "error").length;
 
-      // Render pure-CPU 2×SSAA 1280×960 4-view contact sheet + hatched section cut
+      // Compute live synchronous overlap feedback for this exact round so both Vision Critic
+      // and round N+1 CAD Author see real, non-stale collision telemetry.
+      lastRoundOverlaps = computeLiveOverlapWarnings(buildRes.parts, buildRes.instances);
+
+      // Honor Vision Critic's `needsExtraView` request from the previous round (extra angle
+      // and/or custom section axis/mm), defaulting section cut to the bbox center rather than x=0.
+      const extraView = lastCritique?.needsExtraView?.view;
+      const roundViews: [ViewName, ViewName, ViewName, ViewName] = extraView
+        ? [critiqueViews[0], critiqueViews[1], critiqueViews[2], extraView]
+        : critiqueViews;
+
+      const requestedSection = lastCritique?.needsExtraView?.section;
+      const sectionAxis: "x" | "y" | "z" = requestedSection?.axis ?? "x";
+      const defaultSectionMm =
+        sectionAxis === "x"
+          ? (buildRes.overallBbox[0] + buildRes.overallBbox[3]) * 0.5
+          : sectionAxis === "y"
+            ? (buildRes.overallBbox[1] + buildRes.overallBbox[4]) * 0.5
+            : (buildRes.overallBbox[2] + buildRes.overallBbox[5]) * 0.5;
+      const sectionMm =
+        typeof requestedSection?.mm === "number" && Number.isFinite(requestedSection.mm)
+          ? requestedSection.mm
+          : Number(defaultSectionMm.toFixed(1));
+
+      // Render pure-CPU 2×SSAA 1280×960 4-view contact sheet + hatched section cut (+ exploded for multi-part)
       st.setChatBusy(true, `Vision Critic inspecting 4-view render (round ${round}/${maxRounds})...`);
       st.setAgentCursor({
         active: true,
@@ -768,16 +870,20 @@ export async function runMultimodalRefinementLoop(
         buildRes.parts,
         buildRes.instances,
         buildRes.overallBbox,
-        critiqueViews,
+        roundViews,
         1,
       );
       const sectionCut = renderHatchedSectionCutPng(
         buildRes.parts,
         buildRes.instances,
         buildRes.overallBbox,
-        "x",
-        0,
+        sectionAxis,
+        sectionMm,
       );
+      const explodedView =
+        buildRes.instances.length >= 2
+          ? renderExplodedContactViewPng(buildRes.parts, buildRes.instances, buildRes.overallBbox, 0.65)
+          : null;
 
       let critiqueRes: Response | null = null;
       let critiqueFetchErr: string | null = null;
@@ -792,14 +898,18 @@ export async function runMultimodalRefinementLoop(
             referenceImages,
             referenceImageMeta: refMeta,
             dimensionConstraints,
-            critiqueViews,
+            critiqueViews: roundViews,
             contactSheetPng: sheet.dataUrl,
             sectionCutPng: sectionCut.dataUrl,
+            explodedPng: explodedView?.dataUrl,
             geometryMetrics: {
               overallBboxMm: actualDimsMm,
               partCount: buildRes.instances.length,
               overhangWarnings: computeOverhangWarnings(buildRes.parts, buildRes.instances),
-              collisionWarnings: buildRes.diagnostics.map((d) => d.message),
+              collisionWarnings: [
+                ...lastRoundOverlaps.map((o) => o.message),
+                ...buildRes.diagnostics.filter((d) => d.severity !== "info").map((d) => d.message),
+              ],
               dimensionCompliance: dimCompliance?.feedbackLines ?? [],
             },
             iteration: round,

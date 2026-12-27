@@ -153,40 +153,167 @@ function CadFloorGrid({
   );
 }
 
-/** Interactive Blueprint sketch preview layer when Edit by hand is active */
+/** Interactive Blueprint sketch layer when Edit by hand is active — commits real CSG geometry! */
 function BlueprintSketchLayer() {
   const activeTool = useWorkbenchStore((s) => s.activeTool);
   const sketchTool = useWorkbenchStore((s) => s.sketchTool);
+  const customSpec = useWorkbenchStore((s) => s.customSpec);
+  const projectTitle = useWorkbenchStore((s) => s.projectTitle);
+  const setCustomAssembly = useWorkbenchStore((s) => s.setCustomAssembly);
+  const setActiveTool = useWorkbenchStore((s) => s.setActiveTool);
   const showToast = useWorkbenchStore((s) => s.showToast);
-  const [sketches, setSketches] = useState<
-    Array<{ kind: string; a: [number, number]; b: [number, number] }>
-  >([]);
+
+  type SketchItem =
+    | { kind: "rect" | "circle" | "line"; a: [number, number]; b: [number, number] }
+    | { kind: "freehand"; points: Array<[number, number]> };
+
+  const [sketches, setSketches] = useState<SketchItem[]>([]);
   const [draftStart, setDraftStart] = useState<[number, number] | null>(null);
+  const [freehandPts, setFreehandPts] = useState<Array<[number, number]>>([]);
   const [hoverPt, setHoverPt] = useState<[number, number] | null>(null);
+  const [extrudeHeightMm, setExtrudeHeightMm] = useState<number>(12);
 
   if (activeTool !== "edit_by_hand") return null;
 
-  const snap = (v: number) => Math.round(v / 5) * 5;
+  const snap = (v: number) => Math.round(v / 2) * 2;
 
   const handlePlaneClick = (e: ThreeEvent<MouseEvent>) => {
     if (sketchTool === "select" || sketchTool === "measure") return;
     e.stopPropagation();
     const p: [number, number] = [snap(e.point.x), snap(e.point.y)];
+
+    if (sketchTool === "freehand") {
+      // Multi-vertex polygon sketch: click near first vertex (>=3 pts) to close polygon
+      if (freehandPts.length >= 3 && Math.hypot(p[0] - freehandPts[0][0], p[1] - freehandPts[0][1]) <= 6) {
+        setSketches((prev) => [...prev, { kind: "freehand", points: freehandPts }]);
+        setFreehandPts([]);
+        showToast(`Closed ${freehandPts.length}-point polygon profile — click Extrude or Cut to apply`);
+      } else {
+        setFreehandPts((prev) => [...prev, p]);
+      }
+      return;
+    }
+
     if (!draftStart) {
       setDraftStart(p);
     } else {
-      setSketches((prev) => [...prev, { kind: sketchTool, a: draftStart, b: p }]);
+      const kind = sketchTool === "circle" ? "circle" : sketchTool === "line" ? "line" : "rect";
+      setSketches((prev) => [...prev, { kind, a: draftStart, b: p }]);
       setDraftStart(null);
-      showToast(`Added ${sketchTool} sketch profile (${Math.abs(p[0] - draftStart[0])}×${Math.abs(p[1] - draftStart[1])} mm)`);
+      showToast(`Added ${kind} sketch (${Math.abs(p[0] - draftStart[0])}×${Math.abs(p[1] - draftStart[1])} mm)`);
     }
   };
 
-  const renderShape = (kind: string, a: [number, number], b: [number, number], key: string, dashed = false) => {
+  const applySketchesToGeometry = (operation: "add" | "subtract") => {
+    if (sketches.length === 0) {
+      showToast("Sketch a rectangle, circle, line, or closed polygon on the grid first.");
+      return;
+    }
+    const h = Math.max(2, Math.min(200, extrudeHeightMm));
+    const nowTag = Date.now().toString(36);
+    const newPrims: import("@/workers/protocol").CustomPrimitiveSpec[] = [];
+
+    sketches.forEach((s, idx) => {
+      const id = `sketch-${nowTag}-${idx}`;
+      if (s.kind === "rect") {
+        const w = Math.max(2, Math.abs(s.b[0] - s.a[0]));
+        const d = Math.max(2, Math.abs(s.b[1] - s.a[1]));
+        const cx = (s.a[0] + s.b[0]) * 0.5;
+        const cy = (s.a[1] + s.b[1]) * 0.5;
+        newPrims.push({
+          id,
+          name: `${operation === "subtract" ? "Cutout" : "Extruded"} Box ${idx + 1}`,
+          kind: "box",
+          operation,
+          position: [cx, cy, operation === "subtract" ? h * 0.5 - 0.5 : h * 0.5],
+          size: [w, d, operation === "subtract" ? h + 1 : h],
+          colorHex: operation === "subtract" ? "#c4694b" : "#4b79b5",
+          material: "pla",
+        });
+      } else if (s.kind === "circle") {
+        const r = Math.max(1.5, Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]));
+        const dia = Number((r * 2).toFixed(1));
+        newPrims.push({
+          id,
+          name: `${operation === "subtract" ? "Hole" : "Boss"} Ø${dia} mm`,
+          kind: "cylinder",
+          operation,
+          position: [s.a[0], s.a[1], operation === "subtract" ? h * 0.5 - 0.5 : h * 0.5],
+          size: [dia, dia, operation === "subtract" ? h + 1 : h],
+          colorHex: operation === "subtract" ? "#c4694b" : "#4b79b5",
+          material: "pla",
+        });
+      } else if (s.kind === "line") {
+        const len = Math.max(2, Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]));
+        const angleDeg = (Math.atan2(s.b[1] - s.a[1], s.b[0] - s.a[0]) * 180) / Math.PI;
+        newPrims.push({
+          id,
+          name: `Wall Rib ${idx + 1}`,
+          kind: "box",
+          operation,
+          position: [(s.a[0] + s.b[0]) * 0.5, (s.a[1] + s.b[1]) * 0.5, h * 0.5],
+          size: [Number(len.toFixed(1)), 3.2, h],
+          rotationDeg: [0, 0, Number(angleDeg.toFixed(1))],
+          colorHex: "#4b79b5",
+          material: "pla",
+        });
+      } else if (s.kind === "freehand" && s.points.length >= 3) {
+        const cx = s.points.reduce((acc, pt) => acc + pt[0], 0) / s.points.length;
+        const cy = s.points.reduce((acc, pt) => acc + pt[1], 0) / s.points.length;
+        const localProfile = s.points.map(([x, y]) => [Number((x - cx).toFixed(2)), Number((y - cy).toFixed(2))] as [number, number]);
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+        for (const [x, y] of localProfile) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+        newPrims.push({
+          id,
+          name: `${operation === "subtract" ? "Polygon Cut" : "Polygon Extrude"} ${idx + 1}`,
+          kind: "extrude_polygon",
+          operation,
+          position: [Number(cx.toFixed(2)), Number(cy.toFixed(2)), h * 0.5],
+          size: [Math.max(2, maxX - minX), Math.max(2, maxY - minY), h],
+          profile2d: localProfile,
+          colorHex: "#4b79b5",
+          material: "pla",
+        });
+      }
+    });
+
+    const baseSpec: import("@/workers/protocol").CustomAssemblySpec = customSpec
+      ? {
+          ...customSpec,
+          primitives: [...customSpec.primitives, ...newPrims],
+        }
+      : {
+          id: `sketched-${nowTag}`,
+          title: projectTitle || "Sketched Part",
+          description: "Parametric part created from 2D blueprint sketch",
+          params: [{ key: "scale", label: "Overall Scale", value: 1, min: 0.5, max: 2, step: 0.05, unit: "ratio" }],
+          primitives: newPrims,
+        };
+
+    setCustomAssembly(baseSpec, { preserveVersions: Boolean(customSpec) });
+    setSketches([]);
+    setDraftStart(null);
+    setFreehandPts([]);
+    setActiveTool("select");
+    showToast(`${operation === "subtract" ? "Cut" : "Extruded"} ${newPrims.length} sketch profile(s) at ${h} mm`);
+  };
+
+  const renderShape = (s: SketchItem, key: string, dashed = false) => {
     const z = 0.6;
-    if (kind === "line") {
+    if (s.kind === "freehand") {
+      const pts: [number, number, number][] = [...s.points, s.points[0]].map(([x, y]) => [x, y, z]);
+      return <Line key={key} points={pts} color="#257de0" lineWidth={2.2} dashed={dashed} />;
+    }
+    const { a, b } = s;
+    if (s.kind === "line") {
       return <Line key={key} points={[[a[0], a[1], z], [b[0], b[1], z]]} color="#257de0" lineWidth={2.2} dashed={dashed} />;
     }
-    if (kind === "circle") {
+    if (s.kind === "circle") {
       const r = Math.max(2, Math.hypot(b[0] - a[0], b[1] - a[1]));
       const pts: [number, number, number][] = [];
       for (let i = 0; i <= 36; i++) {
@@ -216,8 +343,70 @@ function BlueprintSketchLayer() {
         <planeGeometry args={[500, 500]} />
         <meshBasicMaterial transparent opacity={0} />
       </mesh>
-      {sketches.map((s, idx) => renderShape(s.kind, s.a, s.b, `sk-${idx}`))}
-      {draftStart && hoverPt && renderShape(sketchTool, draftStart, hoverPt, "sk-draft", true)}
+      {sketches.map((s, idx) => renderShape(s, `sk-${idx}`))}
+      {draftStart && hoverPt && sketchTool !== "freehand" &&
+        renderShape(
+          { kind: sketchTool === "circle" ? "circle" : sketchTool === "line" ? "line" : "rect", a: draftStart, b: hoverPt },
+          "sk-draft",
+          true,
+        )}
+      {freehandPts.length > 0 && (
+        <Line
+          points={[
+            ...freehandPts.map(([x, y]) => [x, y, 0.6] as [number, number, number]),
+            ...(hoverPt ? [[hoverPt[0], hoverPt[1], 0.6] as [number, number, number]] : []),
+          ]}
+          color="#257de0"
+          lineWidth={2.2}
+          dashed
+        />
+      )}
+      {sketches.length > 0 && (
+        <Html position={[0, -90, 8]} center zIndexRange={[30, 0]}>
+          <div className="flex items-center gap-1.5 rounded-full border border-[#257de0]/30 bg-white/95 px-2.5 py-1 text-[11.5px] shadow-lg backdrop-blur">
+            <span className="font-medium text-[#0b0b0b]">{sketches.length} profile{sketches.length > 1 ? "s" : ""}</span>
+            <label className="flex items-center gap-1 text-[#00000099]">
+              H
+              <input
+                type="number"
+                min={2}
+                max={200}
+                value={extrudeHeightMm}
+                onChange={(e) => setExtrudeHeightMm(Number(e.target.value) || 12)}
+                className="w-12 rounded border border-black/15 px-1 py-0.5 text-center font-mono-num text-[11px] text-[#0b0b0b]"
+              />
+              mm
+            </label>
+            <button
+              type="button"
+              onClick={() => applySketchesToGeometry("add")}
+              className="rounded-full bg-[#257de0] px-2.5 py-0.5 font-medium text-white hover:bg-[#1e6bc4]"
+            >
+              Extrude
+            </button>
+            {customSpec && (
+              <button
+                type="button"
+                onClick={() => applySketchesToGeometry("subtract")}
+                className="rounded-full bg-[#c4694b] px-2.5 py-0.5 font-medium text-white hover:bg-[#aa5438]"
+              >
+                Cut
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setSketches([]);
+                setDraftStart(null);
+                setFreehandPts([]);
+              }}
+              className="rounded-full px-2 py-0.5 text-[#00000080] hover:bg-black/5"
+            >
+              Clear
+            </button>
+          </div>
+        </Html>
+      )}
     </group>
   );
 }
@@ -306,12 +495,17 @@ function StressTestPartMesh({
 
   useEffect(() => () => geometry.dispose(), [geometry]);
 
+  // Map colormap utilization honestly to the actual computed safety factor:
+  // SF >= 10 -> cool blue (~0.10), SF = 2 -> yellow (~0.50), SF <= 1 -> red (1.00).
+  const peakUtilization = Math.max(0.06, Math.min(1.0, 1 / Math.max(0.05, safetyFactor)));
+
   const shaderMat = useMemo(() => {
     return new THREE.ShaderMaterial({
       uniforms: {
         uLut: { value: lut },
         uSway: { value: exaggeration * 0.5 },
         uLoadScale: { value: loadScale },
+        uUtilization: { value: peakUtilization },
       },
       side: THREE.DoubleSide,
       vertexShader: /* glsl */ `
@@ -319,10 +513,11 @@ function StressTestPartMesh({
         attribute vec3 aMove;
         uniform float uSway;
         uniform float uLoadScale;
+        uniform float uUtilization;
         varying float vStress;
         varying vec3 vNormalView;
         void main() {
-          vStress = clamp(aStress * uLoadScale, 0.0, 1.0);
+          vStress = clamp(aStress * uUtilization, 0.0, 1.0);
           vec4 worldPos = modelMatrix * vec4(position, 1.0);
           worldPos.xyz += aMove * uSway * uLoadScale;
           vNormalView = normalize(normalMatrix * normal);
@@ -341,7 +536,7 @@ function StressTestPartMesh({
         }
       `,
     });
-  }, [lut, exaggeration, loadScale]);
+  }, [lut, exaggeration, loadScale, peakUtilization]);
 
   useEffect(() => () => shaderMat.dispose(), [shaderMat]);
 
@@ -350,6 +545,7 @@ function StressTestPartMesh({
     const pulse = animate ? 0.5 + 0.5 * Math.sin(state.clock.elapsedTime * 2.6) : 1.0;
     matRef.current.uniforms.uSway.value = exaggeration * 0.38 * pulse;
     matRef.current.uniforms.uLoadScale.value = loadScale;
+    matRef.current.uniforms.uUtilization.value = peakUtilization;
   });
 
   const sf = safetyFactor;

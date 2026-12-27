@@ -98,5 +98,16 @@ export function buildByokHeaders(cfg: ByokConfig): Record<string, string> {
   headers["x-byok-base-url"] = cfg.baseUrl.trim();
   headers["x-byok-model"] = cfg.modelId.trim();
   if (cfg.apiKey.trim()) headers["x-byok-key"] = cfg.apiKey.trim();
+  if (cfg.roleOverrides && Object.keys(cfg.roleOverrides).length > 0) {
+    const clean: Record<string, string> = {};
+    for (const [role, model] of Object.entries(cfg.roleOverrides)) {
+      if (typeof model === "string" && model.trim()) {
+        clean[role] = model.trim();
+      }
+    }
+    if (Object.keys(clean).length > 0) {
+      headers["x-byok-role-overrides"] = JSON.stringify(clean);
+    }
+  }
   return headers;
 }

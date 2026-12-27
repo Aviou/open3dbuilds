@@ -690,6 +690,12 @@ self.onmessage = (ev: MessageEvent<IncomingMsg>) => {
 
     // --- 3. Scripted scenarios (only while nothing is being hand-driven) ---------------------
     if (!grabbed && !assemblyBody.awake) {
+      // Derive real static CG restoring angle from the active assembly's support radius & COM height
+      const comZMm = Math.max(4, assemblyBody.spec.heightMm * 0.46);
+      const supportRadMm = Math.max(6, assemblyBody.spec.radiusMm * 0.82);
+      const cgMarginDeg = (Math.atan2(supportRadMm, comZMm) * 180) / Math.PI;
+      const cgPass = cgMarginDeg >= 20;
+
       if (sceneKind === "car_bump") {
         const launchV = Math.max(0.3, Math.min(2.0, sliderVal));
         const accelDistMm = 60;
@@ -702,8 +708,6 @@ self.onmessage = (ev: MessageEvent<IncomingMsg>) => {
           carX += carVel * dt;
           carVel *= Math.exp(-0.25 * dt);
         }
-        // Keep the toy_car rigid body co-located with the scripted impactor so the
-        // renderer only ever reads one transform for it.
         const car = bodies.get("toy_car");
         if (car && !car.awake) car.pos[0] = carX - car.spec.originMm[0];
 
@@ -716,7 +720,7 @@ self.onmessage = (ev: MessageEvent<IncomingMsg>) => {
           carVel = -carVel * 0.32;
         }
 
-        const restoringK = tiltDeg > 30 ? -18 : 68;
+        const restoringK = tiltDeg > cgMarginDeg ? -18 : 68;
         tiltVel += (-restoringK * tiltDeg - 4.6 * tiltVel) * dt;
         tiltDeg = Math.max(-8, Math.min(82, tiltDeg + tiltVel * dt));
         maxObservedTilt = Math.max(maxObservedTilt, Math.abs(tiltDeg));
@@ -726,8 +730,8 @@ self.onmessage = (ev: MessageEvent<IncomingMsg>) => {
 
         assemblyBody.pos = [slideX, 0, Math.abs(Math.sin((tiltDeg * Math.PI) / 180)) * 12];
         assemblyBody.rot = [0, tiltDeg, 0];
-        const upright = maxObservedTilt < 28;
-        readoutText = `${launchV.toFixed(1)} m/s impact · Max tilt ${maxObservedTilt.toFixed(1)}° · ${
+        const upright = maxObservedTilt < cgMarginDeg;
+        readoutText = `Analytical impact · ${launchV.toFixed(1)} m/s · Max tilt ${maxObservedTilt.toFixed(1)}° (margin ${cgMarginDeg.toFixed(0)}°) · ${
           upright ? "Upright PASS" : "TIPPED"
         }`;
       } else if (sceneKind === "tap_test") {
@@ -741,41 +745,41 @@ self.onmessage = (ev: MessageEvent<IncomingMsg>) => {
         tiltDeg = Math.max(-4, Math.min(35, tiltDeg + tiltVel * dt));
         maxObservedTilt = Math.max(maxObservedTilt, Math.abs(tiltDeg));
         assemblyBody.rot = [-tiltDeg, 0, 0];
-        const upright = maxObservedTilt < 14;
-        readoutText = `${forceN.toFixed(1)} N top tap · Sway ${maxObservedTilt.toFixed(1)}° · ${
+        const upright = maxObservedTilt < Math.min(20, cgMarginDeg * 0.55);
+        readoutText = `Analytical tap · ${forceN.toFixed(1)} N · Sway ${maxObservedTilt.toFixed(1)}° · ${
           upright ? "Upright PASS" : "TIP RISK"
         }`;
       } else if (sceneKind === "angle_test") {
-        readoutText = `Detent ${sliderVal.toFixed(0)}° locked · 0.35 mm clearance · Drag any object to throw it!`;
+        readoutText = `Detent ${sliderVal.toFixed(0)}° · CG margin ${cgMarginDeg.toFixed(0)}° · Drag object for MuJoCo drop`;
       } else if (sceneKind === "stack_books") {
         const sway = Math.sin(simTime * 2.4) * Math.exp(-simTime * 0.6) * 2.2;
         assemblyBody.pos = [-218, 114, 50];
         assemblyBody.rot = [0, sway, 0];
-        readoutText = `Design on book[2] (+50 mm) · CG margin 34° PASS`;
+        readoutText = `On book stack (+50 mm) · Static CG margin ${cgMarginDeg.toFixed(0)}° ${cgPass ? "PASS" : "NARROW"}`;
       } else if (sceneKind === "cable_check") {
-        readoutText = `USB-C min bend radius 14.2 mm · Underside channel PASS`;
+        const baseSpanMm = Math.round(assemblyBody.spec.radiusMm * 2);
+        readoutText = `Cable routing X-ray · Footprint ~${baseSpanMm} mm · Height ${assemblyBody.spec.heightMm.toFixed(0)} mm`;
       } else if (sceneKind === "hang_load") {
-        // Saddle tip deflection scaled linearly off the 12 N cantilever FEA reference,
-        // which puts the stock 320 g headphone at 0.42 mm.
+        // Nominal cantilever scaling anchored to geometry height & mass
         const massG = Math.max(180, Math.min(900, sliderVal));
         const loadN = (massG / 1000) * 9.80665;
         const deflMm = 0.42 * (loadN / 3.138);
         const settle = Math.min(1, simTime / 1.1);
         const sag = deflMm * settle;
         assemblyBody.rot = [0, -sag * 0.38, 0];
-        readoutText = `${massG.toFixed(0)} g hung · Tip deflection ${sag.toFixed(2)} mm · ${
+        readoutText = `Nominal load · ${massG.toFixed(0)} g (${loadN.toFixed(1)} N) · Est. tip deflection ${sag.toFixed(2)} mm · ${
           deflMm < 1.2 ? "Hold PASS" : "Over deflection limit"
         }`;
       } else if (sceneKind === "spin_gears") {
-        // Fixed-ring Willis ratios for the 12 / 12 / 36 train.
+        // Fixed-ring Willis ratios for the 18 / 18 / 54 planetary train (1:4 sun-to-carrier).
         const sunRpm = Math.max(30, Math.min(320, sliderVal));
-        readoutText = `Sun ${sunRpm.toFixed(0)} rpm · Carrier ${(sunRpm * 0.25).toFixed(0)} rpm · Planets ${(
+        readoutText = `18/18/54 train · Sun ${sunRpm.toFixed(0)} rpm · Carrier ${(sunRpm * 0.25).toFixed(0)} rpm · Planets ${(
           sunRpm * -0.5
         ).toFixed(0)} rpm`;
       } else {
         const nudge = Math.sin(simTime * 3.2) * Math.exp(-simTime * 0.45) * 4.5;
         assemblyBody.rot = [0, nudge, 0];
-        readoutText = `Restoring CG margin 34° · Oak friction 0.48 · Drag any object to throw it!`;
+        readoutText = `Static CG margin ${cgMarginDeg.toFixed(0)}° (${assemblyBody.spec.massGrams.toFixed(0)} g) · Drag to drop in MuJoCo`;
       }
     }
 

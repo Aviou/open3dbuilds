@@ -149,6 +149,22 @@ export function extractByokFromRequest(
 ): ByokHeaderConfig {
   const h = req.headers;
   const protocol = normalizeProtocol(h.get("x-byok-protocol"));
+  let headerOverrides: ByokHeaderConfig["overrides"] | undefined;
+  const rawOverrides = h.get("x-byok-role-overrides");
+  if (rawOverrides) {
+    try {
+      const parsed = JSON.parse(rawOverrides);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        headerOverrides = parsed as ByokHeaderConfig["overrides"];
+      }
+    } catch {
+      // Ignore malformed override header
+    }
+  }
+  const mergedOverrides =
+    headerOverrides || bodyMeta?.overrides
+      ? { ...(headerOverrides ?? {}), ...(bodyMeta?.overrides ?? {}) }
+      : undefined;
   return {
     protocol,
     apiKey: h.get("x-byok-key")?.trim() ?? "",
@@ -158,7 +174,7 @@ export function extractByokFromRequest(
     // claims vision when the client said so.
     supportsVision:
       protocol !== "openai" ? true : Boolean(bodyMeta?.customSupportsVision),
-    overrides: bodyMeta?.overrides,
+    overrides: mergedOverrides,
   };
 }
 

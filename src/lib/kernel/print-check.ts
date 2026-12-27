@@ -301,14 +301,27 @@ export function analyzePartInOrientation(
 
     if (!isSteepOverhang) {
       // Rasterize bounding cells of non-overhang triangles (walls, upward faces, bed faces)
-      // into the Z-height columns so tall thin walls & ledges register accurately.
+      // into the Z-height columns so tall thin walls & broad horizontal floors register accurately.
       const gMinX = Math.max(0, Math.min(colsX - 1, Math.floor((Math.min(ax, bx, cx) - x0) / gridStep)));
       const gMaxX = Math.max(0, Math.min(colsX - 1, Math.floor((Math.max(ax, bx, cx) - x0) / gridStep)));
       const gMinY = Math.max(0, Math.min(colsY - 1, Math.floor((Math.min(ay, by, cy) - y0) / gridStep)));
       const gMaxY = Math.max(0, Math.min(colsY - 1, Math.floor((Math.max(ay, by, cy) - y0) / gridStep)));
-      if ((gMaxX - gMinX + 1) * (gMaxY - gMinY + 1) <= 16) {
+      const spanCells = (gMaxX - gMinX + 1) * (gMaxY - gMinY + 1);
+      if (spanCells <= 1600) {
+        const isLargeFlat = spanCells > 16 && maxTriZ - minTriZ < 1.5;
         for (let yy = gMinY; yy <= gMaxY; yy++) {
           for (let xx = gMinX; xx <= gMaxX; xx++) {
+            if (isLargeFlat) {
+              // Point-in-triangle XY test so diagonal faces don't fill outside their triangle
+              const px = x0 + (xx + 0.5) * gridStep;
+              const py = y0 + (yy + 0.5) * gridStep;
+              const d1 = (px - bx) * (ay - by) - (ax - bx) * (py - by);
+              const d2 = (px - cx) * (by - cy) - (bx - cx) * (py - cy);
+              const d3 = (px - ax) * (cy - ay) - (cx - ax) * (py - ay);
+              const hasNeg = d1 < -1e-4 || d2 < -1e-4 || d3 < -1e-4;
+              const hasPos = d1 > 1e-4 || d2 > 1e-4 || d3 > 1e-4;
+              if (hasNeg && hasPos) continue;
+            }
             recordSolidHeight(xx, yy, minTriZ, maxTriZ);
           }
         }

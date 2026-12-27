@@ -2264,7 +2264,7 @@ function buildWorldManifoldForPrim(
         // Real triply-periodic minimal surface (TPMS) gyroid lattice bounded to [sx, sy, sz]
         const cellPitch = Math.max(5, Math.min(20, Math.min(sx, sy, sz) / 2.8));
         const kFreq = (Math.PI * 2) / cellPitch;
-        const wallBias = 0.42; // controls gyroid wall thickness (~35-40% volume fraction)
+        const wallBias = 0.65; // sturdy printable gyroid wall (~25-40% volume fraction)
         const hx = sx * 0.5;
         const hy = sy * 0.5;
         const hz = sz * 0.5;

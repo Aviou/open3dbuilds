@@ -258,10 +258,14 @@ self.onmessage = async (event: MessageEvent<OverlapCheckRequest>) => {
   const toleranceMm = req.toleranceMm ?? DEFAULT_TOLERANCE_MM;
   const mApi = await ensureOverlapManifold();
 
-  // Motion-sweep keyframes drive the pose list; `sweepPoses` stays supported as a uniform
-  // subdivision so existing callers keep working unchanged.
-  const motionKeys =
-    req.motionKeys && req.motionKeys.length > 0
+  // Motion-sweep keyframes drive the pose list; for custom assemblies with no articulated
+  // joints, run a single static pose instead of wasting 5× identical sweeps.
+  const assemblyId = req.motion?.assemblyId;
+  const hasCustomArticulation = req.bodies.some((b) => Boolean(b.angleRangeDeg));
+  const isStaticCustom = assemblyId === "custom" && !hasCustomArticulation;
+  const motionKeys = isStaticCustom
+    ? [0]
+    : req.motionKeys && req.motionKeys.length > 0
       ? req.motionKeys
       : req.sweepPoses !== undefined
         ? Array.from({ length: Math.max(1, req.sweepPoses) }, (_, i) =>
@@ -270,12 +274,12 @@ self.onmessage = async (event: MessageEvent<OverlapCheckRequest>) => {
         : DEFAULT_MOTION_KEYS;
   const poses = motionKeys.length;
 
-  // Designed joints are declared per assembly. With no assembly context (an LLM-authored
-  // model), fall back to the one convention the DSL guarantees: a body named like a pin is
-  // meant to fill a bore.
-  const assemblyId = req.motion?.assemblyId;
+  // Designed joints are declared per showcase assembly. For custom LLM-authored assemblies,
+  // fall back to the pin/hinge mate convention so pins seating in bores don't false-positive.
   const declaredMate = (a: string, b: string) =>
-    assemblyId ? isDeclaredMate(assemblyId, a, b) : /pin/i.test(a) || /pin/i.test(b);
+    assemblyId && assemblyId !== "custom"
+      ? isDeclaredMate(assemblyId, a, b)
+      : /pin/i.test(a) || /pin/i.test(b);
 
   // Only printed solids can actually interfere — reference context geometry is meant to be
   // intersected by nothing, and bought hardware seats into its own clearance pockets.

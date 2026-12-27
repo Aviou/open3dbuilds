@@ -73,6 +73,64 @@ interface RasterOptions {
 }
 
 /**
+ * Clips a triangle in world space against the half-space `pt[axisIdx] <= planeMm`
+ * (Sutherland-Hodgman) so triangles straddling a section cut never poke past the cap.
+ */
+export function clipTriangleToSectionPlane(
+  v0: [number, number, number],
+  v1: [number, number, number],
+  v2: [number, number, number],
+  axisIdx: 0 | 1 | 2,
+  planeMm: number,
+): Array<[[number, number, number], [number, number, number], [number, number, number]]> {
+  const poly: Array<[number, number, number]> = [v0, v1, v2];
+  const out: Array<[number, number, number]> = [];
+  for (let i = 0; i < 3; i++) {
+    const cur = poly[i];
+    const nxt = poly[(i + 1) % 3];
+    const dCur = cur[axisIdx] - planeMm;
+    const dNxt = nxt[axisIdx] - planeMm;
+    const inCur = dCur <= 1e-6;
+    const inNxt = dNxt <= 1e-6;
+    if (inCur) out.push(cur);
+    if (inCur !== inNxt) {
+      const denom = dCur - dNxt;
+      const t = Math.abs(denom) > 1e-9 ? dCur / denom : 0.5;
+      out.push([
+        cur[0] + (nxt[0] - cur[0]) * t,
+        cur[1] + (nxt[1] - cur[1]) * t,
+        cur[2] + (nxt[2] - cur[2]) * t,
+      ]);
+    }
+  }
+  if (out.length < 3) return [];
+  if (out.length === 3) return [[out[0], out[1], out[2]]];
+  return [
+    [out[0], out[1], out[2]],
+    [out[0], out[2], out[3]],
+  ];
+}
+
+function clipSegmentToSectionPlane(
+  a: [number, number, number],
+  b: [number, number, number],
+  axisIdx: 0 | 1 | 2,
+  planeMm: number,
+): [[number, number, number], [number, number, number]] | null {
+  const da = a[axisIdx] - planeMm;
+  const db = b[axisIdx] - planeMm;
+  if (da > 1e-6 && db > 1e-6) return null;
+  if (da <= 1e-6 && db <= 1e-6) return [a, b];
+  const t = da / (da - db);
+  const mid: [number, number, number] = [
+    a[0] + (b[0] - a[0]) * t,
+    a[1] + (b[1] - a[1]) * t,
+    a[2] + (b[2] - a[2]) * t,
+  ];
+  return da <= 1e-6 ? [a, mid] : [mid, b];
+}
+
+/**
  * Rasterizes a single view at 2x SSAA into target RGBA buffer (dstW x dstH)
  * placed at (offsetX, offsetY) inside a larger canvas (totalW x totalH).
  */
@@ -177,61 +235,67 @@ function rasterizeViewIntoTile(
       const i1 = idx[t * 3 + 1] * 3;
       const i2 = idx[t * 3 + 2] * 3;
 
-      const w0 = transformPt(m, pos[i0], pos[i0 + 1], pos[i0 + 2]);
-      const w1 = transformPt(m, pos[i1], pos[i1 + 1], pos[i1 + 2]);
-      const w2 = transformPt(m, pos[i2], pos[i2 + 1], pos[i2 + 2]);
+      const rawW0 = transformPt(m, pos[i0], pos[i0 + 1], pos[i0 + 2]);
+      const rawW1 = transformPt(m, pos[i1], pos[i1 + 1], pos[i1 + 2]);
+      const rawW2 = transformPt(m, pos[i2], pos[i2 + 1], pos[i2 + 2]);
 
-      if (section) {
-        const ax = section.axis === "x" ? 0 : section.axis === "y" ? 1 : 2;
-        if (w0[ax] > section.mm && w1[ax] > section.mm && w2[ax] > section.mm) {
-          continue;
-        }
-      }
+      const clippedTris: Array<[[number, number, number], [number, number, number], [number, number, number]]> =
+        section
+          ? clipTriangleToSectionPlane(
+              rawW0,
+              rawW1,
+              rawW2,
+              section.axis === "x" ? 0 : section.axis === "y" ? 1 : 2,
+              section.mm,
+            )
+          : [[rawW0, rawW1, rawW2]];
 
-      const p0 = project(w0[0], w0[1], w0[2]);
-      const p1 = project(w1[0], w1[1], w1[2]);
-      const p2 = project(w2[0], w2[1], w2[2]);
+      for (const [w0, w1, w2] of clippedTris) {
+        const p0 = project(w0[0], w0[1], w0[2]);
+        const p1 = project(w1[0], w1[1], w1[2]);
+        const p2 = project(w2[0], w2[1], w2[2]);
 
-      const area = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]);
-      if (Math.abs(area) < 0.05) continue;
+        const area = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]);
+        if (Math.abs(area) < 0.05) continue;
 
-      // Face normal for shading
-      const e1: [number, number, number] = [w1[0] - w0[0], w1[1] - w0[1], w1[2] - w0[2]];
-      const e2: [number, number, number] = [w2[0] - w0[0], w2[1] - w0[1], w2[2] - w0[2]];
-      const fn = normalize3(cross3(e1, e2));
-      const shade = 0.45 + 0.55 * Math.abs(dot3(fn, lightDir));
-      const sr = Math.min(255, Math.round(br * shade));
-      const sg = Math.min(255, Math.round(bg * shade));
-      const sb = Math.min(255, Math.round(bb * shade));
+        // Face normal for shading
+        const e1: [number, number, number] = [w1[0] - w0[0], w1[1] - w0[1], w1[2] - w0[2]];
+        const e2: [number, number, number] = [w2[0] - w0[0], w2[1] - w0[1], w2[2] - w0[2]];
+        const fn = normalize3(cross3(e1, e2));
+        const shade = 0.45 + 0.55 * Math.abs(dot3(fn, lightDir));
+        const sr = Math.min(255, Math.round(br * shade));
+        const sg = Math.min(255, Math.round(bg * shade));
+        const sb = Math.min(255, Math.round(bb * shade));
 
-      const xMin = Math.max(0, Math.floor(Math.min(p0[0], p1[0], p2[0])));
-      const xMax = Math.min(ssW - 1, Math.ceil(Math.max(p0[0], p1[0], p2[0])));
-      const yMin = Math.max(0, Math.floor(Math.min(p0[1], p1[1], p2[1])));
-      const yMax = Math.min(ssH - 1, Math.ceil(Math.max(p0[1], p1[1], p2[1])));
-      const invArea = 1 / area;
+        const xMin = Math.max(0, Math.floor(Math.min(p0[0], p1[0], p2[0])));
+        const xMax = Math.min(ssW - 1, Math.ceil(Math.max(p0[0], p1[0], p2[0])));
+        const yMin = Math.max(0, Math.floor(Math.min(p0[1], p1[1], p2[1])));
+        const yMax = Math.min(ssH - 1, Math.ceil(Math.max(p0[1], p1[1], p2[1])));
+        const invArea = 1 / area;
 
-      for (let py = yMin; py <= yMax; py++) {
-        const cyP = py + 0.5;
-        const rowOff = py * ssW;
-        for (let px = xMin; px <= xMax; px++) {
-          const cxP = px + 0.5;
-          const b0 = ((p1[0] - cxP) * (p2[1] - cyP) - (p2[0] - cxP) * (p1[1] - cyP)) * invArea;
-          const b1 = ((p2[0] - cxP) * (p0[1] - cyP) - (p0[0] - cxP) * (p2[1] - cyP)) * invArea;
-          const b2 = 1 - b0 - b1;
-          if (b0 < 0 || b1 < 0 || b2 < 0) continue;
+        for (let py = yMin; py <= yMax; py++) {
+          const cyP = py + 0.5;
+          const rowOff = py * ssW;
+          for (let px = xMin; px <= xMax; px++) {
+            const cxP = px + 0.5;
+            const b0 = ((p1[0] - cxP) * (p2[1] - cyP) - (p2[0] - cxP) * (p1[1] - cyP)) * invArea;
+            const b1 = ((p2[0] - cxP) * (p0[1] - cyP) - (p0[0] - cxP) * (p2[1] - cyP)) * invArea;
+            const b2 = 1 - b0 - b1;
+            if (b0 < 0 || b1 < 0 || b2 < 0) continue;
 
-          const pixIdx = rowOff + px;
-          const z = b0 * p0[2] + b1 * p1[2] + b2 * p2[2];
+            const pixIdx = rowOff + px;
+            const z = b0 * p0[2] + b1 * p1[2] + b2 * p2[2];
 
-          if (stencil) {
-            stencil[pixIdx] ^= 1;
-          }
+            if (stencil) {
+              stencil[pixIdx] ^= 1;
+            }
 
-          if (z > zBuf[pixIdx]) {
-            zBuf[pixIdx] = z;
-            colorBuf[pixIdx * 3] = sr;
-            colorBuf[pixIdx * 3 + 1] = sg;
-            colorBuf[pixIdx * 3 + 2] = sb;
+            if (z > zBuf[pixIdx]) {
+              zBuf[pixIdx] = z;
+              colorBuf[pixIdx * 3] = sr;
+              colorBuf[pixIdx * 3 + 1] = sg;
+              colorBuf[pixIdx * 3 + 2] = sb;
+            }
           }
         }
       }
@@ -259,11 +323,14 @@ function rasterizeViewIntoTile(
     // Overlay explicit crisp CAD edge lines with Z-buffer bias & adaptive dark-surface inversion
     const edges = part.edgeLines;
     for (let e = 0; e < edges.length; e += 6) {
-      const wa = transformPt(m, edges[e], edges[e + 1], edges[e + 2]);
-      const wb = transformPt(m, edges[e + 3], edges[e + 4], edges[e + 5]);
+      let wa = transformPt(m, edges[e], edges[e + 1], edges[e + 2]);
+      let wb = transformPt(m, edges[e + 3], edges[e + 4], edges[e + 5]);
       if (section) {
-        const ax = section.axis === "x" ? 0 : section.axis === "y" ? 1 : 2;
-        if (wa[ax] > section.mm && wb[ax] > section.mm) continue;
+        const ax: 0 | 1 | 2 = section.axis === "x" ? 0 : section.axis === "y" ? 1 : 2;
+        const clipped = clipSegmentToSectionPlane(wa, wb, ax, section.mm);
+        if (!clipped) continue;
+        wa = clipped[0];
+        wb = clipped[1];
       }
       const pa = project(wa[0], wa[1], wa[2]);
       const pb = project(wb[0], wb[1], wb[2]);
@@ -438,6 +505,50 @@ export function renderHatchedSectionCutPng(
   rasterizeViewIntoTile(parts, instances, overallBbox, view, rgba, width, 0, 0, width, height, {
     section: { axis, mm },
   });
+  const png = encodeRgbaToPng(rgba, width, height);
+  return { png, dataUrl: pngBytesToDataUrl(png) };
+}
+
+/**
+ * Renders an exploded isometric PNG for multi-part assemblies so the vision critic can
+ * verify mating features, internal pins, and clearance pockets between separate parts.
+ */
+export function renderExplodedContactViewPng(
+  parts: PackedPartMesh[],
+  instances: PartInstance[],
+  overallBbox: [number, number, number, number, number, number],
+  explodeFactor = 0.65,
+): { png: Uint8Array; dataUrl: string } {
+  const width = 640;
+  const height = 480;
+  const rgba = new Uint8Array(width * height * 4);
+  const explodedInstances: PartInstance[] = instances.map((inst) => {
+    const m = new Float32Array(inst.matrix16);
+    m[12] += inst.explodeDir[0] * explodeFactor;
+    m[13] += inst.explodeDir[1] * explodeFactor;
+    m[14] += inst.explodeDir[2] * explodeFactor;
+    return { ...inst, matrix16: m };
+  });
+  const expandedBbox: [number, number, number, number, number, number] = [
+    overallBbox[0],
+    overallBbox[1],
+    overallBbox[2],
+    overallBbox[3],
+    overallBbox[4],
+    overallBbox[5],
+  ];
+  for (const inst of explodedInstances) {
+    const dx = inst.explodeDir[0] * explodeFactor;
+    const dy = inst.explodeDir[1] * explodeFactor;
+    const dz = inst.explodeDir[2] * explodeFactor;
+    expandedBbox[0] = Math.min(expandedBbox[0], overallBbox[0] + dx);
+    expandedBbox[1] = Math.min(expandedBbox[1], overallBbox[1] + dy);
+    expandedBbox[2] = Math.min(expandedBbox[2], overallBbox[2] + dz);
+    expandedBbox[3] = Math.max(expandedBbox[3], overallBbox[3] + dx);
+    expandedBbox[4] = Math.max(expandedBbox[4], overallBbox[4] + dy);
+    expandedBbox[5] = Math.max(expandedBbox[5], overallBbox[5] + dz);
+  }
+  rasterizeViewIntoTile(parts, explodedInstances, expandedBbox, "iso", rgba, width, 0, 0, width, height);
   const png = encodeRgbaToPng(rgba, width, height);
   return { png, dataUrl: pngBytesToDataUrl(png) };
 }
