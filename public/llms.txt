@@ -7,21 +7,18 @@
 > WebCodecs MP4 clips, or a self-contained offline kit.zip.
 
 - Live app: https://open3dbuilds.com
-- Comparison vs Claude 3D Builds & Open Maker: https://open3dbuilds.com/claude-3d-builds-alternative
+- Comparison vs Claude 3D Builds: https://open3dbuilds.com/claude-3d-builds-alternative
 - Source: https://github.com/open3dbuilds/open3dbuilds
 - License: MIT (free for personal and commercial use)
 - Price: free, no account required
 
-## How it compares to Claude 3D Builds & Open Maker
+## How it compares to Claude 3D Builds
 
 - **vs Claude 3D Builds**: MIT open source (not closed), zero account required, works with
   18+ BYOK AI providers & local Ollama (not locked to a paid Claude plan), imports STL/OBJ/
-  3MF/STEP/SVG/DXF directly in-browser, and checks against 28 real FDM printer beds.
+  3MF/STEP/SVG/DXF directly in-browser, checks against 28 real FDM printer beds, and exports
+  1:1 SVG templates plus a zero-dependency offline `kit.zip`.
   Independent project; not affiliated with or endorsed by Anthropic.
-- **vs Open Maker**: Permissive MIT License (not AGPL-3.0), zero-install browser WebAssembly
-  architecture (no ~2 GB local Python/OCCT install required), direct browser CAD/vector
-  import, 28 FDM printer beds with slicer keep-out zones, MuJoCo WASM physics, 1:1 SVG
-  templates, and offline `kit.zip`.
 
 ## How it works
 

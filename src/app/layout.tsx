@@ -38,7 +38,6 @@ export const metadata: Metadata = {
     "3D printing CAD",
     "browser CAD",
     "open source CAD",
-    "Open Maker alternative",
     "STL",
     "3MF",
     "STEP AP242",
@@ -93,10 +92,6 @@ export const FAQ_ITEMS = [
   {
     q: "How is open3dbuilds different from Claude 3D Builds?",
     a: "open3dbuilds is MIT open source, requires no account, and runs its CAD kernel, physics engine, importers, and exporters locally in your browser via WebAssembly. You can bring your own API key from 18+ providers (Anthropic, OpenAI, Gemini, DeepSeek, OpenRouter, Ollama, and more) or drive it from Claude Code, Codex, and Cursor via MCP. It also supports importing existing STL, OBJ, 3MF, STEP, SVG, and DXF files. open3dbuilds is an independent project not affiliated with or endorsed by Anthropic.",
-  },
-  {
-    q: "How does open3dbuilds compare to Open Maker?",
-    a: "open3dbuilds is licensed under the permissive MIT License (rather than AGPL-3.0) and runs zero-install directly in any WebGL2 browser with no local 2 GB Python installation required. It adds built-in direct CAD/SVG/DXF import, 28 FDM printer profiles with slicer keep-out zones, MuJoCo WASM rigid-body physics, 1:1 printable SVG templates, and a self-contained offline kit.zip viewer.",
   },
   {
     q: "Which AI models and coding agents work with open3dbuilds?",

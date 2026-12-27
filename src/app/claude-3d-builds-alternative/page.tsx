@@ -1,13 +1,13 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { ArrowRight, Check, Github, Minus } from "lucide-react";
+import { ArrowRight, Check, Github } from "lucide-react";
 import { GITHUB_REPO_URL, SITE_URL } from "@/lib/links";
 import { FAQ_ITEMS } from "@/app/layout";
 import { IsoLogoMark } from "@/components/studio/IsoLogoMark";
 
-const PAGE_TITLE = "open3dbuilds vs Claude 3D Builds & Open Maker — Free MIT Text-to-CAD";
+const PAGE_TITLE = "open3dbuilds vs Claude 3D Builds — Free MIT Open-Source Text-to-CAD";
 const PAGE_DESC =
-  "Honest side-by-side comparison of open3dbuilds, Claude 3D Builds, and Open Maker: MIT license, zero-install browser WebAssembly CAD (Replicad + Manifold-3D), 18+ BYOK AI providers, 28 FDM printers, MuJoCo physics, and CAD/SVG import.";
+  "Side-by-side comparison of open3dbuilds and Claude 3D Builds: MIT license, zero-install browser WebAssembly CAD (Replicad + Manifold-3D), 18+ BYOK AI providers, 28 FDM printers, MuJoCo physics, and direct CAD/SVG import.";
 
 export const metadata: Metadata = {
   title: PAGE_TITLE,
@@ -38,67 +38,56 @@ const COMPARISON_ROWS: Array<{
   feature: string;
   open3dbuilds: string;
   claude3d: string;
-  openMaker: string;
 }> = [
   {
     feature: "Open-source license",
-    open3dbuilds: "MIT (permissive, commercial-friendly)",
+    open3dbuilds: "MIT (permissive, self-hostable, commercial-friendly)",
     claude3d: "Closed source",
-    openMaker: "AGPL-3.0-only (copyleft)",
   },
   {
     feature: "Install & account required",
-    open3dbuilds: "Zero install, zero account (100% browser WASM)",
+    open3dbuilds: "Zero install, zero account (100% browser WebAssembly)",
     claude3d: "Web (paid Claude account required)",
-    openMaker: "~2 GB local Python/OCCT app or hosted account",
   },
   {
     feature: "AI models & coding agents",
-    open3dbuilds: "18+ BYOK providers, Ollama, plus MCP for Claude Code/Codex/Cursor",
+    open3dbuilds: "18+ BYOK providers, local Ollama, plus MCP for Claude Code / Codex / Cursor",
     claude3d: "Claude only",
-    openMaker: "Claude Code, Codex, Cursor, OpenCode, Anthropic API",
   },
   {
     feature: "Parametric CAD kernel",
     open3dbuilds: "Sandboxed Replicad (OpenCASCADE) JS B-Rep + Manifold-3D WASM",
     claude3d: "Server-side parametric CAD",
-    openMaker: "Local build123d (OpenCASCADE Python)",
   },
   {
     feature: "Point & click 3D surface edits",
     open3dbuilds: "3D Pin-to-Edit with semantic face/bore detection + face normal",
     claude3d: "Point & talk edits",
-    openMaker: "Mesh-to-BRep click-to-point",
   },
   {
     feature: "Import & edit existing CAD / vectors",
     open3dbuilds: "STL, OBJ, 3MF, STEP, SVG & DXF in-browser + feature digest",
-    claude3d: "Supported",
-    openMaker: "Working on it",
+    claude3d: "Limited",
   },
   {
     feature: "Real physics & stability testing",
-    open3dbuilds: "MuJoCo WASM rigid-body + convex-hull static tipping analysis",
+    open3dbuilds: "MuJoCo WASM rigid-body + convex-hull static tipping analysis + MP4 export",
     claude3d: "Push & physics checks",
-    openMaker: "Custom TS tipping & push test",
   },
   {
     feature: "FDM printer beds & printability",
     open3dbuilds: "28 printers + keep-out zones, Z-aware overhang, thin wall & clearance",
     claude3d: "Basic print checks",
-    openMaker: "Single default bed + overhang/clearance/hinge check",
   },
   {
     feature: "Manufacturing & media exports",
     open3dbuilds: "3MF (SpoolmanDB), STL, Shop ZIP, STEP AP242, 1:1 SVG, offline kit.zip, MP4",
     claude3d: "STL, 3MF, STEP",
-    openMaker: "STL, 3MF (SpoolmanDB), STEP, WebCodecs MP4",
   },
   {
     feature: "Local project persistence & undo",
     open3dbuilds: "IndexedDB multi-project library, .o3d.json backup, two-layer Cmd+Z",
     claude3d: "Cloud chats",
-    openMaker: "Local OS folders + two-layer Cmd+Z",
   },
 ];
 
@@ -174,7 +163,7 @@ export default function Claude3DBuildsAlternativePage() {
         <section className="mt-12" aria-labelledby="compare-heading">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h2 id="compare-heading" className="text-[22px] font-bold tracking-[-0.02em]">
-              open3dbuilds vs Claude 3D Builds vs Open Maker
+              open3dbuilds vs Claude 3D Builds
             </h2>
             <span className="font-mono-num text-[12px] text-[#16191d77]">
               Compared December 2026
@@ -182,13 +171,12 @@ export default function Claude3DBuildsAlternativePage() {
           </div>
 
           <div className="mt-4 overflow-x-auto rounded-2xl border border-black/10 bg-white">
-            <table className="w-full min-w-[680px] border-collapse text-left text-[13px]">
+            <table className="w-full min-w-[600px] border-collapse text-left text-[13px]">
               <thead>
                 <tr className="border-b border-black/10 bg-[#f6f5f0] text-[12px] font-semibold text-[#16191dcc]">
                   <th className="px-4 py-3">Capability</th>
                   <th className="px-4 py-3 text-[#2563eb]">open3dbuilds</th>
                   <th className="px-4 py-3">Claude 3D Builds</th>
-                  <th className="px-4 py-3">Open Maker</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-black/8">
@@ -202,22 +190,14 @@ export default function Claude3DBuildsAlternativePage() {
                       </span>
                     </td>
                     <td className="px-4 py-3 text-[#16191d99]">{row.claude3d}</td>
-                    <td className="px-4 py-3 text-[#16191d99]">
-                      <span className="inline-flex items-start gap-1.5">
-                        {row.openMaker.startsWith("Working") ? (
-                          <Minus className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#16191d55]" />
-                        ) : null}
-                        <span>{row.openMaker}</span>
-                      </span>
-                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
           <p className="mt-2.5 text-[11.5px] text-[#16191d77]">
-            Independent open-source project. Not affiliated with or endorsed by Anthropic or
-            Afterlight Engineering. All trademarks belong to their respective owners.
+            Independent open-source project. Not affiliated with or endorsed by Anthropic. All
+            trademarks belong to their respective owners.
           </p>
         </section>
 

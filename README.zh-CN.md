@@ -56,21 +56,21 @@
 
 ## 横向对比
 
-**open3dbuilds** vs **Claude 3D Builds** vs **Open Maker** 横向对比快照（2026 年 12 月）。完整对比与常见问答见 [open3dbuilds.com/claude-3d-builds-alternative](https://open3dbuilds.com/claude-3d-builds-alternative)。
+**open3dbuilds** vs **Claude 3D Builds** 对比快照（2026 年 12 月）。完整对比与常见问答见 [open3dbuilds.com/claude-3d-builds-alternative](https://open3dbuilds.com/claude-3d-builds-alternative)。
 
-| 能力维度 | **open3dbuilds** | Claude 3D Builds | Open Maker |
-| --- | :---: | :---: | :---: |
-| **开源协议 & 私有部署** | **MIT 开源** | 闭源 / Anthropic | AGPL-3.0 开源 |
-| **零安装浏览器工作台** | **是**（`open3dbuilds.com`） | 是（Web） | 桌面应用（Electron） |
-| **多模型 BYOK（18+ 服务商含 DeepSeek / Ollama）** | **是（纯浏览器本地）** | 仅 Claude | Anthropic / OpenAI / 自定义 |
-| **免登录 / 服务端 0 存密钥** | **是** | 需登录账号 | 本地应用 |
-| **双几何内核（Manifold-3D + Replicad B-Rep）** | **是 + 内置 JS 代码编辑器** | 自研闭源 | Replicad (OpenCASCADE) |
-| **3D Pin-to-Edit（坐标 + 法线 + 孔/面语义拾取）** | **是** | 仅聊天 | 面/边拾取 |
-| **MuJoCo 6 自由度物理沙盒与倾覆校验** | **是（支持 MP4 录制）** | 是 | 无 |
-| **28 款 FDM 打印机 + 禁打区 & DFM 检查** | **是（含 SpoolmanDB 3MF）** | 基础 | 基础 |
-| **直接导入改图（`STL / OBJ / 3MF / STEP / SVG / DXF`）** | **是（6 种格式）** | 有限 | STEP / STL |
-| **1:1 等比打印模板 & 零联网离线 `kit.zip`** | **是（内置 `file://` 查看器）** | 无 | 无 |
-| **Claude Code / Codex 闭环 MCP 工具** | **是（`o3d_look/check/export`）** | 无 | 无 |
+| 能力维度 | **open3dbuilds** | Claude 3D Builds |
+| --- | :---: | :---: |
+| **开源协议 & 私有部署** | **MIT 开源** | 闭源 / Anthropic |
+| **零安装浏览器工作台** | **是**（`open3dbuilds.com`） | 是（Web） |
+| **多模型 BYOK（18+ 服务商含 DeepSeek / Ollama）** | **是（纯浏览器本地）** | 仅 Claude |
+| **免登录 / 服务端 0 存密钥** | **是** | 需登录账号 |
+| **双几何内核（Manifold-3D + Replicad B-Rep）** | **是 + 内置 JS 代码编辑器** | 自研闭源 |
+| **3D Pin-to-Edit（坐标 + 法线 + 孔/面语义拾取）** | **是** | 点选对话 |
+| **MuJoCo 6 自由度物理沙盒与倾覆校验** | **是（支持 MP4 录制）** | 是 |
+| **28 款 FDM 打印机 + 禁打区 & DFM 检查** | **是（含 SpoolmanDB 3MF）** | 基础 |
+| **直接导入改图（`STL / OBJ / 3MF / STEP / SVG / DXF`）** | **是（6 种格式）** | 有限 |
+| **1:1 等比打印模板 & 零联网离线 `kit.zip`** | **是（内置 `file://` 查看器）** | 无 |
+| **Claude Code / Codex 闭环 MCP 工具** | **是（`o3d_look/check/export`）** | 无 |
 
 ---
 

@@ -56,21 +56,21 @@ Four things make it different from the usual "AI 3D" demo:
 
 ## How it compares
 
-Snapshot comparison of **open3dbuilds** vs **Claude 3D Builds** vs **Open Maker** (December 2026). Full side-by-side breakdown & FAQ at [open3dbuilds.com/claude-3d-builds-alternative](https://open3dbuilds.com/claude-3d-builds-alternative).
+Snapshot comparison of **open3dbuilds** vs **Claude 3D Builds** (December 2026). Full side-by-side breakdown & FAQ at [open3dbuilds.com/claude-3d-builds-alternative](https://open3dbuilds.com/claude-3d-builds-alternative).
 
-| Capability | **open3dbuilds** | Claude 3D Builds | Open Maker |
-| --- | :---: | :---: | :---: |
-| **License & self-hosting** | **MIT · Open source** | Closed / Anthropic | AGPL-3.0 · Open source |
-| **Zero-install browser workbench** | **Yes** (`open3dbuilds.com`) | Yes (web) | Desktop app (Electron) |
-| **Model-agnostic BYOK (18+ providers & Ollama)** | **Yes (browser-only)** | Claude only | Anthropic / OpenAI / custom |
-| **No account / zero server-side key storage** | **Yes** | Account required | Local app |
-| **Dual CAD kernels (Manifold-3D + Replicad B-Rep)** | **Yes + live JS code editor** | Proprietary | Replicad (OpenCASCADE) |
-| **3D Pin-to-Edit (`[x,y,z]` + face normal + feature pick)** | **Yes** | Chat only | Face/edge selection |
-| **Live 6-DOF MuJoCo physics & tipping check** | **Yes (+ MP4 capture)** | Yes | No |
-| **28 FDM printers + keep-out zones & DFM checks** | **Yes (+ SpoolmanDB 3MF)** | Basic | Basic |
-| **Direct import (`STL / OBJ / 3MF / STEP / SVG / DXF`)** | **Yes (6 formats)** | Limited | STEP / STL |
-| **1:1 printable SVG templates & offline `kit.zip`** | **Yes (`file://` viewer)** | No | No |
-| **Closed-loop MCP for Claude Code & Codex** | **Yes (`o3d_look/check/export`)** | No | No |
+| Capability | **open3dbuilds** | Claude 3D Builds |
+| --- | :---: | :---: |
+| **License & self-hosting** | **MIT · Open source** | Closed / Anthropic |
+| **Zero-install browser workbench** | **Yes** (`open3dbuilds.com`) | Yes (web) |
+| **Model-agnostic BYOK (18+ providers & Ollama)** | **Yes (browser-only)** | Claude only |
+| **No account / zero server-side key storage** | **Yes** | Account required |
+| **Dual CAD kernels (Manifold-3D + Replicad B-Rep)** | **Yes + live JS code editor** | Proprietary |
+| **3D Pin-to-Edit (`[x,y,z]` + face normal + feature pick)** | **Yes** | Point & talk |
+| **Live 6-DOF MuJoCo physics & tipping check** | **Yes (+ MP4 capture)** | Yes |
+| **28 FDM printers + keep-out zones & DFM checks** | **Yes (+ SpoolmanDB 3MF)** | Basic |
+| **Direct import (`STL / OBJ / 3MF / STEP / SVG / DXF`)** | **Yes (6 formats)** | Limited |
+| **1:1 printable SVG templates & offline `kit.zip`** | **Yes (`file://` viewer)** | No |
+| **Closed-loop MCP for Claude Code & Codex** | **Yes (`o3d_look/check/export`)** | No |
 
 ---
 
