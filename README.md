@@ -1,14 +1,20 @@
 <div align="center"><a name="readme-top"></a>
 
-<a href="https://open3dbuilds.com"><img src="docs/media/logo.svg" width="104" height="104" alt="open3dbuilds"></a>
+<a href="https://open3dbuilds.com">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/banner-night.webp">
+    <source media="(prefers-color-scheme: light)" srcset="docs/media/banner-day.webp">
+    <img src="docs/media/banner-day.webp" width="960" alt="open3dbuilds — Free, open-source alternative to Claude 3D Builds: AI text-to-CAD with Replicad B-Rep, MuJoCo physics, and 28 FDM printers in your browser">
+  </picture>
+</a>
 
 # open3dbuilds
 
-### Design 3D-printable CAD from a prompt.
+### If you can describe it, you can 3D print it.
 
-**Open-source, model-agnostic alternative to Claude 3D Builds — AI parametric CAD, 6-DOF physics sandbox, and FDM manufacturing studio in your browser.**<br/>
+**Free, open-source, model-agnostic alternative to Claude 3D Builds — AI text-to-CAD, 6-DOF MuJoCo physics sandbox, and FDM manufacturing workbench in your browser.**<br/>
 Real solid geometry from Replicad (OpenCASCADE) + Manifold-3D WebAssembly, tested in MuJoCo,<br/>
-checked against 28 real printers, and exported as 3MF, STL, STEP AP242, 1:1 templates or an offline kit.
+checked against 28 real printers, and exported as 3MF, STL, STEP AP242, 1:1 templates, MP4, or an offline kit.
 
 [![CI](https://github.com/open3dbuilds/open3dbuilds/actions/workflows/ci.yml/badge.svg)](https://github.com/open3dbuilds/open3dbuilds/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-16191d?style=flat)](LICENSE)
@@ -19,7 +25,7 @@ checked against 28 real printers, and exported as 3MF, STL, STEP AP242, 1:1 temp
 [![18 AI Providers](https://img.shields.io/badge/AI_Providers-18_BYOK-2563eb?style=flat)](#2-byok-ai-setup-18-providers)
 [![No account](https://img.shields.io/badge/account-not_required-10a122?style=flat)](#1-quick-start)
 
-**[Live demo](https://open3dbuilds.com)** &nbsp;·&nbsp; **[Quick start](#1-quick-start)** &nbsp;·&nbsp; **[BYOK setup](#2-byok-ai-setup-18-providers)** &nbsp;·&nbsp; **[Walkthrough](#3-illustrated-walkthrough)** &nbsp;·&nbsp; **[Architecture](#4-architecture--tech-stack)** &nbsp;·&nbsp; **English** · [简体中文](README.zh-CN.md)
+**[Live demo](https://open3dbuilds.com)** &nbsp;·&nbsp; **[vs Claude 3D Builds](https://open3dbuilds.com/claude-3d-builds-alternative)** &nbsp;·&nbsp; **[Quick start](#1-quick-start)** &nbsp;·&nbsp; **[BYOK setup](#2-byok-ai-setup-18-providers)** &nbsp;·&nbsp; **[Walkthrough](#3-illustrated-walkthrough)** &nbsp;·&nbsp; **[Architecture](#4-architecture--tech-stack)** &nbsp;·&nbsp; **English** · [简体中文](README.zh-CN.md)
 
 [![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fopen3dbuilds%2Fopen3dbuilds&project-name=open3dbuilds&repository-name=open3dbuilds)
 
@@ -27,54 +33,44 @@ checked against 28 real printers, and exported as 3MF, STL, STEP AP242, 1:1 temp
 
 <a href="https://open3dbuilds.com"><img src="docs/media/showcase.webp" width="880" alt="open3dbuilds — 60fps interactive walkthrough: prompt to 3D CAD, Pin-to-Edit, MuJoCo physics, 28 FDM printers, FEA & offline kit.zip"></a>
 
-<sub>[▶ Watch full 60fps WebM with soundtrack (3.1 MB)](docs/media/showcase.webm?raw=true) &nbsp;·&nbsp; Independent open-source project, not affiliated with Anthropic.</sub>
+<sub>[▶ Watch full 60fps WebM with soundtrack (3.1 MB)](docs/media/showcase.webm?raw=true) &nbsp;·&nbsp; Independent open-source project, not affiliated with Anthropic or Claude.</sub>
 
 </div>
 
 ---
 
-## What this is
+## Why we built open3dbuilds
 
-Describe a part in a sentence and get a **real parametric solid** — not an uneditable mesh blob, not a
-render. Interactive previews and CSG booleans (`add`, `subtract`, `intersect`, 2D polygon extrusions, and
-revolved profiles) are evaluated in your browser by **Manifold-3D WebAssembly**, while **Replicad
-(OpenCASCADE WASM)** handles STEP import and analytic B-Rep STEP export for custom builds — so every body is
-watertight, every dimension is a millimetre, and every export is manufacturable.
+**Claude 3D Builds** showed what conversational AI CAD could feel like — describe a real physical part in plain English, tweak its parameters, test it, and send it to a printer. We built **open3dbuilds** so anyone can run that entire **AI text-to-CAD** workflow in an **open-source, zero-install browser workbench** with any model you already pay for (or local Ollama), without vendor lock-in or an account.
 
-Three things make it different from the usual "AI 3D" demo:
+Describe a part in a sentence and get a **real parametric solid** — not an uneditable mesh blob, not a render. Interactive CSG booleans (`add`, `subtract`, `intersect`, 2D extrusions, revolves, and TPMS gyroid lattices) run in your browser on **Manifold-3D WebAssembly**, while **Replicad (OpenCASCADE WASM)** powers both a live sandboxed B-Rep JS code editor (with adaptive fillet fallback) and analytic STEP AP242 import/export. Every body is watertight, every dimension is in millimetres, and every export is ready to fabricate.
 
-**It is real parametric CAD.** Manifold-3D WASM executes live CSG booleans and Replicad (OpenCASCADE WASM)
-handles STEP import and analytic B-Rep STEP export (`CYLINDRICAL_SURFACE`, `CONICAL_SURFACE`, `PLANE`).
-Parts come out with named faces, crisp edges, a feature timeline, and parameters you can drag. A helical
-thread is a real geometric thread, not a cosmetic texture.
+Four things make it different from the usual "AI 3D" demo:
 
-**Your key never leaves your device.** There is no account and no server-side storage. You bring an API key
-from any of 18 providers, it lives in your browser's local storage, and it is attached to each request as a
-header that the server forwards and forgets. Everything that does not need a model — the examples, the
-sliders, physics, print checks, every export, every importer — works with **no key at all**.
-
-**It goes all the way to the workbench.** Print checks against 28 real printer beds with their slicer
-keep-out zones, a layer-by-layer CoreXY build preview, a nominal FDM stress estimate with anisotropic
-Z-interlayer yield, 1:1 printable templates, and a `kit.zip` someone with no internet and no CAD seat can
-open and build from.
+- **Real parametric & B-Rep CAD, right in the browser.** Drag sliders with instant affine preview, switch to the sandboxed **Replicad JS code editor** when you want exact OpenCASCADE fillets/lofts, undo/redo any tweak with two-layer `⌘Z` / `⇧⌘Z`, and keep unlimited projects locally in **IndexedDB** with `.o3d.json` backup/restore.
+- **Point at the geometry, not a paragraph.** **Pin-to-Edit** records the exact hit point (`[x, y, z] mm`), outward face normal, and detected B-Rep feature (bore diameter, cylinder axis, or planar face), while multi-turn chat separates Q&A questions from surgical geometry patches.
+- **Your key never leaves your device.** Zero accounts and zero server-side storage. Bring an API key from **18 providers** (or local Ollama / LM Studio / vLLM), store it in browser `localStorage`, and forward it per request. Everything that does not need an LLM — examples, sliders, Replicad code editor, physics, print checks, importers, and every export — works with **no key at all**.
+- **All the way to the print bed.** Check parts against **28 real FDM printers** with keep-out zones, floating-island / overhang / thin-wall / `<0.25 mm` clearance DFM checks, **SpoolmanDB** filament colors baked into 3MF `<basematerials>`, **MuJoCo WASM** rigid-body & articulated-joint physics with static tipping margin & **MP4** video capture, 1:1 printable templates, and a zero-dependency offline `kit.zip`.
 
 ---
 
 ## How it compares
 
-| Capability | **open3dbuilds** | Claude 3D Builds | Text-to-CAD | Sculta |
-| --- | :---: | :---: | :---: | :---: |
-| **Open source & self-hostable** | **MIT** | Closed | Open | Open |
-| **Zero-install browser workbench** | **Yes** (`open3dbuilds.com`) | Yes (web) | CLI / API | Desktop / CLI |
-| **Model-agnostic BYOK (18+ providers & Ollama)** | **Yes (browser-only)** | Single vendor | Single vendor | Local / API |
-| **No account / no server-side key storage** | **Yes** | Account required | Account / key | Local |
-| **Parametric solid & CSG kernel** | **Manifold-3D + OpenCASCADE WASM** | Yes | Yes | Mesh / B-Rep |
-| **3D Pin-to-Edit (`[x,y,z]` + face normal)** | **Yes** | Chat only | No | No |
-| **Live 6-DOF MuJoCo physics sandbox** | **Yes** | Yes | No | No |
-| **28 FDM printers + slicer keep-out zones** | **Yes** | Basic | No | Basic |
-| **Direct import (`STL / OBJ / 3MF / STEP / SVG / DXF`)** | **Yes** | Limited | No | Partial |
-| **1:1 printable SVG templates & offline `kit.zip`** | **Yes** (`file://` viewer) | No | No | No |
-| **Optional Claude Code / Codex Skill & MCP bridge** | **Yes** (`packages/agent-skill`) | No | Skill only | No |
+Snapshot comparison of **open3dbuilds** vs **Claude 3D Builds** vs **Open Maker** (December 2026). Full side-by-side breakdown & FAQ at [open3dbuilds.com/claude-3d-builds-alternative](https://open3dbuilds.com/claude-3d-builds-alternative).
+
+| Capability | **open3dbuilds** | Claude 3D Builds | Open Maker |
+| --- | :---: | :---: | :---: |
+| **License & self-hosting** | **MIT · Open source** | Closed / Anthropic | AGPL-3.0 · Open source |
+| **Zero-install browser workbench** | **Yes** (`open3dbuilds.com`) | Yes (web) | Desktop app (Electron) |
+| **Model-agnostic BYOK (18+ providers & Ollama)** | **Yes (browser-only)** | Claude only | Anthropic / OpenAI / custom |
+| **No account / zero server-side key storage** | **Yes** | Account required | Local app |
+| **Dual CAD kernels (Manifold-3D + Replicad B-Rep)** | **Yes + live JS code editor** | Proprietary | Replicad (OpenCASCADE) |
+| **3D Pin-to-Edit (`[x,y,z]` + face normal + feature pick)** | **Yes** | Chat only | Face/edge selection |
+| **Live 6-DOF MuJoCo physics & tipping check** | **Yes (+ MP4 capture)** | Yes | No |
+| **28 FDM printers + keep-out zones & DFM checks** | **Yes (+ SpoolmanDB 3MF)** | Basic | Basic |
+| **Direct import (`STL / OBJ / 3MF / STEP / SVG / DXF`)** | **Yes (6 formats)** | Limited | STEP / STL |
+| **1:1 printable SVG templates & offline `kit.zip`** | **Yes (`file://` viewer)** | No | No |
+| **Closed-loop MCP for Claude Code & Codex** | **Yes (`o3d_look/check/export`)** | No | No |
 
 ---
 
@@ -282,11 +278,12 @@ Every importer runs in your browser. Nothing is uploaded.
 
 | Format | Target | Details |
 | :-- | :-- | :-- |
-| **3MF** (`.3mf`) | Bambu Studio · OrcaSlicer · PrusaSlicer · Cura | Multi-plate layout with per-part walls, infill and layer height baked in |
+| **3MF** (`.3mf`) | Bambu Studio · OrcaSlicer · PrusaSlicer · Cura | Multi-plate layout with SpoolmanDB `<basematerials>` filament colors plus per-part walls, infill, and layer height baked in |
 | **Binary STL** (`.stl`) | Any slicer | Watertight mesh in your chosen unit system |
 | **Shop ZIP** (`.zip`) | Print farms & machine shops | Deduplicated flattened STL per unique part, plus a bill of materials |
-| **STEP AP242** (`.step`) | SolidWorks · Fusion 360 · FreeCAD | Analytic OpenCASCADE B-Rep (`CYLINDRICAL_SURFACE`/`PLANE`) for custom specs; watertight shared-edge faceted AP242 solids for mesh/procedural builds |
+| **STEP AP242** (`.step`) | SolidWorks · Fusion 360 · FreeCAD | Analytic OpenCASCADE B-Rep (`CYLINDRICAL_SURFACE`/`PLANE`) for custom & Replicad code builds; watertight shared-edge faceted AP242 solids for mesh/procedural builds |
 | **1:1 template** (`.svg`) | Paper, for marking out | True-scale outlines, hole crosshairs with diameters, part labels, and a 50 mm calibration square |
+| **Physics MP4** (`.mp4`) | Share & review | Fast-start ISO BMFF H.264/WebCodecs recording straight from the MuJoCo physics sandbox |
 | **Offline kit** (`-kit.zip`) | Anyone, anywhere | See below |
 
 ### The offline kit
@@ -313,8 +310,10 @@ and build it.
 
 ## 6. Agent skill & MCP server
 
-`packages/agent-skill/` lets a coding agent drive a locally running workbench — push geometry into the live
-3D viewport, read the pin notes you placed on the model, and answer them. Zero dependencies, Node 18+.
+`packages/agent-skill/` lets a coding agent drive a locally running workbench in a closed loop — push
+geometry into the live 3D viewport, inspect multi-angle renders (`o3d_look`), run printability and
+interference checks (`o3d_check`), read and reply to your 3D pin notes (`o3d_notes`), and export files
+(`o3d_export`). Zero dependencies, Node 18+.
 
 ```bash
 # As an MCP server

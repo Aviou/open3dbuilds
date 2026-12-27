@@ -1,14 +1,20 @@
 <div align="center"><a name="readme-top"></a>
 
-<a href="https://open3dbuilds.com"><img src="docs/media/logo.svg" width="104" height="104" alt="open3dbuilds"></a>
+<a href="https://open3dbuilds.com">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/banner-night.webp">
+    <source media="(prefers-color-scheme: light)" srcset="docs/media/banner-day.webp">
+    <img src="docs/media/banner-day.webp" width="960" alt="open3dbuilds — 免费开源的 Claude 3D Builds 浏览器平替：AI Text-to-CAD、Replicad B-Rep、MuJoCo 物理与 28 款 FDM 打印机">
+  </picture>
+</a>
 
 # open3dbuilds
 
-### 一句话描述，生成可 3D 打印的参数化 CAD。
+### 说得出来，就打得出来。
 
-**开源、支持任意模型的 Claude 3D Builds 浏览器平替 —— AI 参数化 CAD、6 自由度物理沙盒与 FDM 制造工作台。**<br/>
+**免费开源、支持任意模型的 Claude 3D Builds 浏览器平替 —— AI Text-to-CAD、6 自由度 MuJoCo 物理沙盒与 FDM 制造工作台。**<br/>
 几何由 Replicad（OpenCASCADE）+ Manifold-3D 的 WebAssembly 内核实打实算出来，<br/>
-在 MuJoCo 里做物理验证，对照 28 台真实打印机检查，再导出 3MF、STL、STEP AP242、1:1 模板或离线工具包。
+在 MuJoCo 里做物理验证，对照 28 台真实打印机检查，再导出 3MF、STL、STEP AP242、1:1 模板、MP4 视频或离线工具包。
 
 [![CI](https://github.com/open3dbuilds/open3dbuilds/actions/workflows/ci.yml/badge.svg)](https://github.com/open3dbuilds/open3dbuilds/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-16191d?style=flat)](LICENSE)
@@ -19,7 +25,7 @@
 [![18 AI Providers](https://img.shields.io/badge/AI_Providers-18_BYOK-2563eb?style=flat)](#2-byok-ai-配置18-家服务商)
 [![No account](https://img.shields.io/badge/account-not_required-10a122?style=flat)](#1-快速开始)
 
-**[在线体验](https://open3dbuilds.com)** &nbsp;·&nbsp; **[快速开始](#1-快速开始)** &nbsp;·&nbsp; **[BYOK 配置](#2-byok-ai-配置18-家服务商)** &nbsp;·&nbsp; **[图解流程](#3-图解完整流程)** &nbsp;·&nbsp; **[架构](#4-架构与技术栈)** &nbsp;·&nbsp; [English](README.md) · **简体中文**
+**[在线体验](https://open3dbuilds.com)** &nbsp;·&nbsp; **[对比 Claude 3D Builds](https://open3dbuilds.com/claude-3d-builds-alternative)** &nbsp;·&nbsp; **[快速开始](#1-快速开始)** &nbsp;·&nbsp; **[BYOK 配置](#2-byok-ai-配置18-家服务商)** &nbsp;·&nbsp; **[图解流程](#3-图解完整流程)** &nbsp;·&nbsp; **[架构](#4-架构与技术栈)** &nbsp;·&nbsp; [English](README.md) · **简体中文**
 
 [![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fopen3dbuilds%2Fopen3dbuilds&project-name=open3dbuilds&repository-name=open3dbuilds)
 
@@ -27,50 +33,44 @@
 
 <a href="https://open3dbuilds.com"><img src="docs/media/showcase.webp" width="880" alt="open3dbuilds — 60fps 交互实操演示：提示词生成 3D CAD、3D Pin 批注、MuJoCo 物理、28 款打印机、应力分析与离线 kit.zip"></a>
 
-<sub>[▶ 观看 60fps 有声高清 WebM 完整版（3.1 MB）](docs/media/showcase.webm?raw=true) &nbsp;·&nbsp; 独立开源项目，与 Anthropic 无关。</sub>
+<sub>[▶ 观看 60fps 有声高清 WebM 完整版（3.1 MB）](docs/media/showcase.webm?raw=true) &nbsp;·&nbsp; 独立开源项目，与 Anthropic 或 Claude 无关。</sub>
 
 </div>
 
 ---
 
-## 这是什么
+## 为什么做 open3dbuilds
 
-用一句话描述一个零件，得到的是**真正的参数化实体**——不是不可编辑的网格团，也不是渲染图。实时建模、
-2D 轮廓拉伸/旋转与 CSG 布尔运算（`add` / `subtract` / `intersect`）在浏览器中由 **Manifold-3D WebAssembly**
-求值，**Replicad（OpenCASCADE WASM）** 负责 STEP 导入与自定义模型的解析 B-Rep STEP 导出，因此每个实体都水密、
-每个尺寸都是毫米、每份导出都能直接拿去制造。
+**Claude 3D Builds** 让大家看到了对话式 AI CAD 的样子——用自然语言描述零件、调参数、做测试、直接发去 3D 打印。我们做 **open3dbuilds**，就是为了让这套完整的 **AI Text-to-CAD** 工作流跑在一个**零安装、开源、免登录的浏览器工作台**里，自由接你手上已有的任意大模型或本地 Ollama，不被单一厂商锁定。
 
-它和常见的「AI 3D」演示有三点不同：
+用一句话描述一个零件，得到的是**真正的参数化实体**——不是不可编辑的网格团，也不是渲染图。实时 CSG 布尔运算（`add` / `subtract` / `intersect`、2D 拉伸/旋转与 TPMS 螺旋晶格）在浏览器中由 **Manifold-3D WebAssembly** 求值，**Replicad（OpenCASCADE WASM）** 驱动内置沙盒 B-Rep 代码编辑器（带自适应圆角回退）与原生解析 STEP AP242 导入导出，因此每个实体都水密、每个尺寸都是毫米、每份导出都能直接拿去制造。
 
-**它是真参数化 CAD。** Manifold-3D WASM 执行实时布尔运算，Replicad（OpenCASCADE WASM）提供 STEP 导入与
-包含真实解析曲面（`CYLINDRICAL_SURFACE` / `CONICAL_SURFACE` / `PLANE`）的原生 B-Rep STEP 导出。零件带有命名面、
-清晰的 CAD 边、特征时间线和可拖动的参数，螺旋螺纹就是真实的几何螺纹，不是贴图。
+它和常见的「AI 3D」演示有四点不同：
 
-**密钥永远不离开你的设备。** 没有账号，服务端不存任何东西。你自带 18 家服务商之一的 API Key，它保存在浏览器
-的本地存储里，只作为请求头随单次调用转发给上游，用完即弃。所有不需要模型的功能——范例、滑块、物理、打印检查、
-全部导出、全部导入——**完全不需要密钥**。
-
-**它一路做到工作台。** 对照 28 台真实打印机的热床与切片软件禁入区做打印检查，逐层 CoreXY 打印预览，
-带各向异性 Z 层间屈服的名义 FDM 应力估算，1:1 可打印模板，以及一份没有网络、没有 CAD 软件的人也能直接
-打开并照着做出来的 `kit.zip`。
+- **真参数化 + B-Rep 内核，直接在浏览器里跑。** 拖动滑块带零延迟仿射预览，需要精确 OpenCASCADE 圆角/放样时切到沙盒 **Replicad JS 代码编辑器**；支持双层 `⌘Z` / `⇧⌘Z` 撤销重做，并在浏览器 **IndexedDB** 里保存无限多项目（支持 `.o3d.json` 整库备份与恢复）。
+- **指着几何改图，不用写小作文。** **三维标注编辑（Pin-to-Edit）** 自动记录精确毫米坐标、朝外法线及识别出的 B-Rep 语义特征（孔径、圆柱轴线、主平面），多轮对话自动区分问答与局部补丁修改。
+- **密钥永远不离开你的设备。** 零账号、零服务端存储。自带 **18 家服务商**的 API Key（或本地 Ollama / LM Studio / vLLM），只保存在浏览器 `localStorage` 中随请求头转发。所有不需要大模型的功能——范例、滑块、Replicad 代码编辑器、物理、打印检查、导入与全部导出——**完全不需要密钥**。
+- **一路做到打印热床。** 对照 **28 台真实 FDM 打印机**与切刀禁入区做检查，覆盖浮空岛 / 悬垂 / 薄壁 / `<0.25 mm` 配合间隙等 DFM 检查，把 **SpoolmanDB** 真实耗材色卡写入 3MF `<basematerials>`，提供带自定义铰链与静态倾覆裕度检测的 **MuJoCo WASM** 物理沙盒及 **MP4** 录制、1:1 等比模板，以及零依赖的离线 `kit.zip`。
 
 ---
 
 ## 横向对比
 
-| 能力维度 | **open3dbuilds** | Claude 3D Builds | Text-to-CAD | Sculta |
-| --- | :---: | :---: | :---: | :---: |
-| **开源 & 可私有部署** | **MIT 开源** | 闭源 | 开源 | 开源 |
-| **零安装浏览器工作台** | **是**（`open3dbuilds.com`） | 是（Web） | CLI / API | 桌面 / CLI |
-| **多模型 BYOK（18+ 服务商含 DeepSeek / Ollama）** | **是（纯浏览器本地）** | 单一厂商 | 单一厂商 | 本地 / API |
-| **免登录 / 服务端 0 存密钥** | **是** | 需登录账号 | 需账号/Key | 本地 |
-| **参数化实体与 CSG 布尔内核** | **Manifold-3D + OpenCASCADE WASM** | 是 | 是 | Mesh / B-Rep |
-| **3D Pin-to-Edit（点模型带三维坐标与法线改图）** | **是** | 仅聊天 | 无 | 无 |
-| **MuJoCo 6 自由度实时物理沙盒** | **是** | 是 | 无 | 无 |
-| **28 款 FDM 打印机 + 切刀禁打区可视化** | **是** | 基础 | 无 | 基础 |
-| **直接导入改图（`STL / OBJ / 3MF / STEP / SVG / DXF`）** | **是** | 有限 | 无 | 部分 |
-| **1:1 等比打印模板 & 零联网离线 `kit.zip`** | **是**（内置 `file://` 查看器） | 无 | 无 | 无 |
-| **配套 Claude Code / Codex Skill & MCP 桥** | **是**（`packages/agent-skill`） | 无 | 仅 Skill | 无 |
+**open3dbuilds** vs **Claude 3D Builds** vs **Open Maker** 横向对比快照（2026 年 12 月）。完整对比与常见问答见 [open3dbuilds.com/claude-3d-builds-alternative](https://open3dbuilds.com/claude-3d-builds-alternative)。
+
+| 能力维度 | **open3dbuilds** | Claude 3D Builds | Open Maker |
+| --- | :---: | :---: | :---: |
+| **开源协议 & 私有部署** | **MIT 开源** | 闭源 / Anthropic | AGPL-3.0 开源 |
+| **零安装浏览器工作台** | **是**（`open3dbuilds.com`） | 是（Web） | 桌面应用（Electron） |
+| **多模型 BYOK（18+ 服务商含 DeepSeek / Ollama）** | **是（纯浏览器本地）** | 仅 Claude | Anthropic / OpenAI / 自定义 |
+| **免登录 / 服务端 0 存密钥** | **是** | 需登录账号 | 本地应用 |
+| **双几何内核（Manifold-3D + Replicad B-Rep）** | **是 + 内置 JS 代码编辑器** | 自研闭源 | Replicad (OpenCASCADE) |
+| **3D Pin-to-Edit（坐标 + 法线 + 孔/面语义拾取）** | **是** | 仅聊天 | 面/边拾取 |
+| **MuJoCo 6 自由度物理沙盒与倾覆校验** | **是（支持 MP4 录制）** | 是 | 无 |
+| **28 款 FDM 打印机 + 禁打区 & DFM 检查** | **是（含 SpoolmanDB 3MF）** | 基础 | 基础 |
+| **直接导入改图（`STL / OBJ / 3MF / STEP / SVG / DXF`）** | **是（6 种格式）** | 有限 | STEP / STL |
+| **1:1 等比打印模板 & 零联网离线 `kit.zip`** | **是（内置 `file://` 查看器）** | 无 | 无 |
+| **Claude Code / Codex 闭环 MCP 工具** | **是（`o3d_look/check/export`）** | 无 | 无 |
 
 ---
 
@@ -129,24 +129,24 @@ pnpm start            # 启动生产构建
 
 | 服务商 | 协议 | 默认模型 |
 | :-- | :-- | :-- |
-| Anthropic | Anthropic | `claude-sonnet-4-5` |
-| OpenAI | OpenAI | `gpt-4o` |
-| Google Gemini | Google | `gemini-2.5-pro` |
-| DeepSeek 深度求索 | OpenAI 兼容 | `deepseek-chat` |
+| Anthropic | Anthropic | `claude-sonnet-5-6` |
+| OpenAI | OpenAI | `gpt-6.2-sol` |
+| Google Gemini | Google | `gemini-4-neon` |
+| DeepSeek 深度求索 | OpenAI 兼容 | `deepseek-flash` |
 | xAI Grok | OpenAI 兼容 | `grok-3` |
 | 通义千问 / 百炼 | OpenAI 兼容 | `qwen-max` |
 | Kimi / 月之暗面 | OpenAI 兼容 | `moonshot-v1-auto` |
 | 智谱 GLM | OpenAI 兼容 | `glm-4-plus` |
-| SiliconFlow 硅基流动 | OpenAI 兼容 | `deepseek-ai/DeepSeek-V3` |
+| SiliconFlow 硅基流动 | OpenAI 兼容 | `deepseek-ai/DeepSeek-V4.1-Flash` |
 | Groq | OpenAI 兼容 | `llama-3.3-70b-versatile` |
 | Together AI | OpenAI 兼容 | `Qwen/Qwen2.5-Coder-32B-Instruct` |
-| OpenRouter | OpenAI 兼容 | `anthropic/claude-sonnet-4.5` |
-| Vercel AI Gateway | OpenAI 兼容 | `anthropic/claude-sonnet-4.5` |
+| OpenRouter | OpenAI 兼容 | `anthropic/claude-sonnet-5.6` |
+| Vercel AI Gateway | OpenAI 兼容 | `anthropic/claude-sonnet-5.6` |
 | Ollama | OpenAI 兼容 | `qwen2.5-coder:32b`，本地运行，无需密钥 |
 | LM Studio | OpenAI 兼容 | `local-model`，本地运行，无需密钥 |
 | vLLM / LiteLLM | OpenAI 兼容 | `Qwen/Qwen2.5-Coder-32B-Instruct` |
-| 自定义 OpenAI 兼容 | OpenAI | `gpt-4o`，你自己的 Base URL |
-| 自定义 Anthropic 兼容 | Anthropic | `claude-sonnet-4-5`，你自己的 Base URL |
+| 自定义 OpenAI 兼容 | OpenAI | `gpt-6.2-sol`，你自己的 Base URL |
+| 自定义 Anthropic 兼容 | Anthropic | `claude-sonnet-5-6`，你自己的 Base URL |
 
 **什么留在本地。** 密钥写入 `localStorage` 的 `open3dbuilds:byok:v2`，以请求头的形式发送。服务端只在一次上游
 调用期间持有它。没有数据库，没有会话 Cookie，没有账号表——认证系统是被整个删掉的，不是被关掉的。
@@ -264,11 +264,12 @@ localStorage BYOK 配置         ├─ 内容寻址 DAG 缓存              /ap
 
 | 格式 | 面向 | 说明 |
 | :-- | :-- | :-- |
-| **3MF**（`.3mf`） | 拓竹 Studio · OrcaSlicer · PrusaSlicer · Cura | 多盘排版，逐零件写入壁数、填充率与层高 |
+| **3MF**（`.3mf`） | 拓竹 Studio · OrcaSlicer · PrusaSlicer · Cura | 多盘排版，写入 SpoolmanDB `<basematerials>` 耗材颜色及逐零件壁数、填充率与层高 |
 | **二进制 STL**（`.stl`） | 任意切片软件 | 所选单位制下的水密网格 |
 | **车间 ZIP**（`.zip`） | 打印农场与加工厂 | 每种零件一个去重压平后的 STL，外加物料清单 |
-| **STEP AP242**（`.step`） | SolidWorks · Fusion 360 · FreeCAD | 自定义模型走 OpenCASCADE 原生解析 B-Rep 导出（真圆柱/圆锥/平面）；网格与程序化装配导出水密共享边 faceted AP242 实体 |
+| **STEP AP242**（`.step`） | SolidWorks · Fusion 360 · FreeCAD | 自定义与 Replicad 代码模型走 OpenCASCADE 原生解析 B-Rep 导出（真圆柱/圆锥/平面）；网格与程序化装配导出水密共享边 faceted AP242 实体 |
 | **1:1 模板**（`.svg`） | 打印到纸上画线 | 实际尺寸轮廓、带直径标注的孔十字线、零件标签，以及一个 50 mm 校准方块 |
+| **物理 MP4**（`.mp4`） | 分享与复盘 | 从 MuJoCo 物理沙盒直接导出快启 ISO BMFF H.264/WebCodecs 视频 |
 | **离线工具包**（`-kit.zip`） | 任何人，任何地方 | 见下 |
 
 ### 离线工具包
@@ -293,8 +294,7 @@ files/make.md              打印参数表、物料清单、装配顺序
 
 ## 6. Agent 技能与 MCP 服务
 
-`packages/agent-skill/` 让编码 Agent 驱动本地运行的工作台——把几何推进实时三维视口、读取你在模型上留下的
-标注、并逐条回复。零依赖，Node 18+。
+`packages/agent-skill/` 让编码 Agent 闭环驱动本地运行的工作台——把几何推进实时三维视口、抓取多视角渲染图（`o3d_look`）、运行可打印性与干涉诊断（`o3d_check`）、读取并回复你在模型上留下的三维标注（`o3d_notes`），以及直接导出制造文件（`o3d_export`）。零依赖，Node 18+。
 
 ```bash
 # 作为 MCP 服务注册
