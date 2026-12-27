@@ -31,6 +31,24 @@ const PROTOCOL_LABELS: Array<{ value: ProviderProtocol; label: string }> = [
   { value: "google", label: "google" },
 ];
 
+/**
+ * Presets offered as one-click chips at the top of the modal.
+ *
+ * The provider `<select>` already carries all of them, but a collapsed dropdown reads as a
+ * single-vendor form: external testers assumed the Anthropic defaults in the key and model
+ * fields were the only thing the workbench accepted. These chips make the spread of
+ * supported vendors — frontier, Chinese, gateway and local — visible before anything is typed.
+ */
+const QUICK_PICK_PRESET_IDS = [
+  "deepseek",
+  "openai",
+  "google",
+  "qwen",
+  "openrouter",
+  "ollama",
+  "anthropic",
+] as const;
+
 /** The wire protocol name `/api/providers/test` expects. */
 function probeProtocol(protocol: ProviderProtocol): string {
   return protocol === "openai" ? "openai-compatible" : protocol;
@@ -41,6 +59,12 @@ function groupedPresets(): Array<{ category: string; presets: ProviderPreset[] }
   return order
     .map((category) => ({ category, presets: PROVIDER_PRESETS.filter((p) => p.category === category) }))
     .filter((g) => g.presets.length > 0);
+}
+
+function quickPickPresets(): ProviderPreset[] {
+  return QUICK_PICK_PRESET_IDS.map((id) => PROVIDER_PRESETS.find((p) => p.presetId === id)).filter(
+    (p): p is ProviderPreset => Boolean(p),
+  );
 }
 
 type TestState =
@@ -63,6 +87,7 @@ export function ApiKeyModal() {
   const [test, setTest] = useState<TestState>({ phase: "idle" });
 
   const groups = useMemo(groupedPresets, []);
+  const quickPicks = useMemo(quickPickPresets, []);
   const verified = isByokVerified(byok);
 
   if (!open) return null;
@@ -185,13 +210,49 @@ export function ApiKeyModal() {
           )}
 
           <div className="space-y-4">
+            {/* Multi-vendor banner — the field defaults below are one preset, not a requirement. */}
+            <div
+              data-testid="api-key-multivendor-note"
+              className="rounded-xl border border-black/10 bg-[#faf9f5] px-3.5 py-3"
+            >
+              <p className="text-[12.5px] leading-snug text-[#000000b3]">
+                <strong className="font-semibold text-[#000000e6]">
+                  Bring a key from any of {PROVIDER_PRESETS.length} providers.
+                </strong>{" "}
+                DeepSeek, OpenAI, Gemini, Qwen, Kimi, Zhipu, xAI, Groq, Together, SiliconFlow,
+                OpenRouter, Ollama, LM Studio, Anthropic — or any OpenAI / Anthropic-compatible
+                endpoint. Pick one and the key, model and base URL below switch with it.
+              </p>
+              <div className="mt-2.5 flex flex-wrap gap-1.5">
+                {quickPicks.map((p) => {
+                  const active = byok.providerId === p.presetId;
+                  return (
+                    <button
+                      key={p.presetId}
+                      type="button"
+                      data-testid={`api-key-quickpick-${p.presetId}`}
+                      aria-pressed={active}
+                      onClick={() => applyPreset(p.presetId)}
+                      className={
+                        active
+                          ? "rounded-full border border-[#2563eb] bg-[#2563eb] px-2.5 py-1 text-[11.5px] font-semibold text-white"
+                          : "rounded-full border border-black/15 bg-white px-2.5 py-1 text-[11.5px] font-medium text-[#000000aa] transition hover:border-black/30 hover:text-[#000000e6]"
+                      }
+                    >
+                      {p.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Provider preset */}
             <div>
               <label
                 htmlFor="byok-provider"
                 className="mb-1 block text-[11.5px] font-medium text-[#00000099]"
               >
-                Provider
+                Provider <span className="text-[#00000066]">({PROVIDER_PRESETS.length} built-in presets)</span>
               </label>
               <select
                 id="byok-provider"
@@ -238,7 +299,7 @@ export function ApiKeyModal() {
                 spellCheck={false}
                 value={byok.apiKey}
                 onChange={(e) => edit({ apiKey: e.target.value })}
-                placeholder={activePreset?.keyPlaceholder ?? "sk-..."}
+                placeholder={activePreset?.keyPlaceholder ?? "your provider's API key"}
                 className="h-9 w-full rounded-lg border border-black/15 bg-white px-2.5 font-mono-num text-[12.5px]"
               />
             </div>
@@ -255,7 +316,7 @@ export function ApiKeyModal() {
                 spellCheck={false}
                 value={byok.modelId}
                 onChange={(e) => edit({ modelId: e.target.value })}
-                placeholder="claude-sonnet-5-6"
+                placeholder={activePreset?.defaultModel ?? "model-id"}
                 list="byok-model-suggestions"
                 className="h-9 w-full rounded-lg border border-black/15 bg-white px-2.5 font-mono-num text-[12.5px]"
               />
