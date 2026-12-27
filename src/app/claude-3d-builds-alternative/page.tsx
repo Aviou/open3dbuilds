@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowRight, Check, Github } from "lucide-react";
 import { GITHUB_REPO_URL, SITE_URL } from "@/lib/links";
-import { FAQ_ITEMS } from "@/app/layout";
+import { FAQ_ITEMS } from "@/lib/seo/faq";
 import { IsoLogoMark } from "@/components/studio/IsoLogoMark";
 
 const PAGE_TITLE = "open3dbuilds vs Claude 3D Builds — Free MIT Open-Source Text-to-CAD";
