@@ -65,6 +65,7 @@ export function buildMultiSlicer3mf(
   const placementByBody = new Map((options?.placements ?? []).map((pl) => [pl.bodyId, pl]));
   const placementByPart = new Map((options?.placements ?? []).map((pl) => [pl.partId, pl]));
   const colorToExtruder = new Map<string, number>();
+  const colorToLabel = new Map<string, string>();
 
   // Prepare deduplicated vertex/triangle geometry per instance oriented onto Z = 0
   // (honoring print-check lay-flat rotations, keep-out zones, and multi-plate offsets).
@@ -89,6 +90,9 @@ export function buildMultiSlicer3mf(
     if (!extruder) {
       extruder = colorToExtruder.size + 1;
       colorToExtruder.set(colorKey, extruder);
+    }
+    if (inst.materialLabel && !colorToLabel.has(colorKey)) {
+      colorToLabel.set(colorKey, inst.materialLabel);
     }
 
     const m = inst.matrix16;
@@ -210,10 +214,10 @@ export function buildMultiSlicer3mf(
   const uniqueColors = Array.from(colorToExtruder.entries()).sort((a, b) => a[1] - b[1]);
 
   const baseMaterialsXml = uniqueColors
-    .map(
-      ([hex, idx]) =>
-        `        <base name="Filament ${idx}" displaycolor="${hexToRgba3mf(hex)}" />`,
-    )
+    .map(([hex, idx]) => {
+      const label = colorToLabel.get(hex) || `Filament ${idx}`;
+      return `        <base name="${escapeXml(label)}" displaycolor="${hexToRgba3mf(hex)}" />`;
+    })
     .join("\n");
 
   const colorGroupXml = uniqueColors

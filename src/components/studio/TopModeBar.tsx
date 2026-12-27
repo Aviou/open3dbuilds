@@ -425,11 +425,11 @@ export function TopModeBar() {
           type="button"
           data-testid="code-editor-btn"
           onClick={() => setCodeEditorOpen(true)}
-          className="hidden @[980px]:flex h-7 items-center gap-1 rounded-lg px-1.5 text-[12px] font-medium text-[#00000099] hover:bg-black/5 hover:text-[#000000e6]"
+          className="hidden @[760px]:flex h-7 items-center gap-1 rounded-lg px-1.5 text-[12px] font-medium text-[#00000099] hover:bg-black/5 hover:text-[#000000e6]"
           title="Parametric B-Rep Code (OpenCASCADE / Replicad JS)"
         >
           <Code2 className="h-3.5 w-3.5" />
-          <span className="hidden @[1320px]:inline">Code</span>
+          <span className="hidden @[1200px]:inline">Code</span>
         </button>
 
         {/* Inline Import (visible on wide headers >= 1120px) */}
@@ -549,6 +549,18 @@ export function TopModeBar() {
                   <span>3D Pin-to-Edit</span>
                 </button>
                 <div className="my-1 border-t border-black/8 @[620px]:hidden" />
+                <button
+                  type="button"
+                  data-testid="more-code-btn"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    setCodeEditorOpen(true);
+                  }}
+                  className="flex @[760px]:hidden w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-medium text-[#000000dd] hover:bg-black/5"
+                >
+                  <Code2 className="h-3.5 w-3.5 text-[#00000088]" />
+                  <span>Parametric Code</span>
+                </button>
                 <button
                   type="button"
                   data-testid="more-import-btn"

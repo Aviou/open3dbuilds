@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import { getPrinter } from "@/lib/printers/catalog";
+import { FILAMENT_CATALOG } from "@/lib/filaments/catalog";
 import type { EngineeringCheck } from "@/workers/protocol";
 
 export function PartsTreeDrawer() {
@@ -51,6 +52,11 @@ export function PartsTreeDrawer() {
   const showInterferenceOverlay = useWorkbenchStore((s) => s.showInterferenceOverlay);
   const setShowInterferenceOverlay = useWorkbenchStore((s) => s.setShowInterferenceOverlay);
   const printerId = useWorkbenchStore((s) => s.printerId);
+  const customSpec = useWorkbenchStore((s) => s.customSpec);
+  const customJointValues = useWorkbenchStore((s) => s.customJointValues);
+  const setCustomJointValue = useWorkbenchStore((s) => s.setCustomJointValue);
+  const resetCustomJoints = useWorkbenchStore((s) => s.resetCustomJoints);
+  const setPartFilament = useWorkbenchStore((s) => s.setPartFilament);
 
   const [expandedPart, setExpandedPart] = useState<string | null>(null);
   const [sectionTab, setSectionTab] = useState<"tree" | "params">("tree");
@@ -212,6 +218,45 @@ export function PartsTreeDrawer() {
               )}
             </div>
 
+            {customSpec?.joints && customSpec.joints.length > 0 && (
+              <div className="mt-2 rounded-lg border border-black/10 bg-[#faf9f5] p-2">
+                <div className="mb-1.5 flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-[#000000cc]">Articulated Joints</span>
+                  <button
+                    type="button"
+                    onClick={resetCustomJoints}
+                    className="text-[10.5px] font-medium text-[#257de0] hover:underline"
+                  >
+                    Reset
+                  </button>
+                </div>
+                <div className="space-y-2">
+                  {customSpec.joints.map((joint) => {
+                    const val = customJointValues[joint.id] ?? joint.defaultVal;
+                    return (
+                      <div key={joint.id}>
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-medium text-[#000000cc]">{joint.label}</span>
+                          <span className="font-mono-num text-[#257de0]">
+                            {val.toFixed(joint.unit === "deg" ? 0 : 1)} {joint.unit}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={joint.minVal}
+                          max={joint.maxVal}
+                          step={joint.unit === "deg" ? 1 : 0.5}
+                          value={val}
+                          onChange={(e) => setCustomJointValue(joint.id, Number(e.target.value))}
+                          className="mt-0.5 w-full accent-[#257de0]"
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {anyHidden && (
               <div className="mb-1.5 flex items-center justify-between rounded-lg bg-[#e7f2fc] px-2.5 py-1.5 text-[11.5px] text-[#1757ac]">
                 <span>{isolatedBodyId ? "Isolated 1 part" : "Some parts hidden"}</span>
@@ -317,9 +362,33 @@ export function PartsTreeDrawer() {
                     </button>
                   </div>
 
-                  {/* Parametric Feature Tree */}
+                  {/* Parametric Feature Tree + SpoolmanDB Filament Swatch Picker */}
                   {isExpanded && part && (
-                    <div className="mb-1.5 ml-6 mr-2 space-y-0.5 border-l border-black/10 pl-2">
+                    <div className="mb-1.5 ml-6 mr-2 space-y-1 border-l border-black/10 pl-2">
+                      {process === "print" && (
+                        <div className="rounded-md bg-[#faf9f5] px-1.5 py-1.5">
+                          <div className="mb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-[#00000077]">
+                            <span>Filament Swatch</span>
+                            <span className="truncate font-normal normal-case">{inst.materialLabel}</span>
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            {FILAMENT_CATALOG.slice(0, 12).map((fil) => (
+                              <button
+                                key={fil.id}
+                                type="button"
+                                onClick={() => setPartFilament(part.partId, fil.id)}
+                                title={`${fil.brand} ${fil.name} (${fil.materialTag} · ${fil.nozzleTempC}°C)`}
+                                className={`h-4 w-4 rounded-full border transition hover:scale-110 ${
+                                  inst.colorHex.toLowerCase() === fil.colorHex.toLowerCase()
+                                    ? "border-[#0b0b0b] ring-2 ring-[#257de0]/50"
+                                    : "border-black/20"
+                                }`}
+                                style={{ backgroundColor: fil.colorHex }}
+                              />
+                            ))}
+                          </div>
+                        </div>
+                      )}
                       {part.features.map((feat) => (
                         <div
                           key={feat.id}

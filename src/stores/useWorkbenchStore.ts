@@ -37,6 +37,7 @@ import {
   type SavedProjectMeta,
   type SavedProjectRecord,
 } from "@/lib/vfs/project-db";
+import { getFilamentById } from "@/lib/filaments/catalog";
 import {
   applyRedo,
   applyUndo,
@@ -362,8 +363,15 @@ export interface WorkbenchState {
   hasUnsavedDraft: boolean;
   canUndo: boolean;
   canRedo: boolean;
+  /** Live articulated values for declarative custom assembly joints (`jointId -> deg | mm`). */
+  customJointValues: Record<string, number>;
+  /** Per-part SpoolmanDB filament preset overrides (`partId -> filamentId`). */
+  partFilamentOverrides: Record<string, string>;
 
   // Actions
+  setCustomJointValue: (jointId: string, val: number) => void;
+  resetCustomJoints: () => void;
+  setPartFilament: (partId: string, filamentId: string) => void;
   setProjectsDrawerOpen: (open: boolean) => void;
   refreshProjectLibrary: () => Promise<void>;
   saveCurrentProjectToDb: () => Promise<void>;
@@ -575,6 +583,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   hasUnsavedDraft: false,
   canUndo: false,
   canRedo: false,
+  customJointValues: {},
+  partFilamentOverrides: {},
 
   isBuilding: false,
   buildElapsedMs: 0,
@@ -1310,6 +1320,32 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   setProjectsDrawerOpen: (projectsDrawerOpen) => set({ projectsDrawerOpen }),
+
+  setCustomJointValue: (jointId, val) =>
+    set((state) => ({
+      customJointValues: { ...state.customJointValues, [jointId]: val },
+    })),
+
+  resetCustomJoints: () => set({ customJointValues: {} }),
+
+  setPartFilament: (partId, filamentId) => {
+    const preset = getFilamentById(filamentId);
+    if (!preset) return;
+    set((state) => ({
+      partFilamentOverrides: { ...state.partFilamentOverrides, [partId]: filamentId },
+      instances: state.instances.map((inst) =>
+        inst.partId === partId
+          ? {
+              ...inst,
+              colorHex: preset.colorHex,
+              material: preset.material,
+              materialLabel: `${preset.brand} ${preset.name}`,
+            }
+          : inst,
+      ),
+      toastMessage: `Applied ${preset.brand} ${preset.name}`,
+    }));
+  },
 
   refreshProjectLibrary: async () => {
     const list = await listSavedProjects();

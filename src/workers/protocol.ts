@@ -330,6 +330,20 @@ export interface CustomPrimitiveSpec {
   process?: PartProcess;
 }
 
+export interface CustomJointSpec {
+  id: string;
+  label: string;
+  partId: string;
+  parentPartId?: string;
+  kind: "hinge" | "slide";
+  axis: [number, number, number];
+  pivotMm: [number, number, number];
+  minVal: number;
+  maxVal: number;
+  defaultVal: number;
+  unit: "deg" | "mm";
+}
+
 export interface CustomAssemblySpec {
   id: string;
   title: string;
@@ -342,6 +356,8 @@ export interface CustomAssemblySpec {
    * lofts, sweeps, splines, post-boolean 3D fillets, and 100% unified STEP B-Rep export.
    */
   replicadCode?: string;
+  /** Optional declarative kinematic joints (hinges/slides) for multi-part custom assemblies. */
+  joints?: CustomJointSpec[];
 }
 
 // Printability Worker Protocol

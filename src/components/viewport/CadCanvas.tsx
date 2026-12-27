@@ -23,6 +23,7 @@ import { SectionStencilCap } from "./SectionStencilCap";
 import { CrispEdgesLayer } from "./CrispEdgesLayer";
 import { MeasureOverlay, snapMeasureHit } from "./MeasureOverlay";
 import { classifyPickedMeshFeature } from "@/lib/viewport/mesh-features";
+import { composeCustomKinematics } from "@/lib/kernel/custom-kinematics";
 import { AgentCursor3D, ViewportModeBanner } from "./AgentCursorOverlay";
 import { PinAnnotatorOverlay } from "./PinAnnotatorOverlay";
 import { SHOWCASE_ASSEMBLIES } from "@/lib/kernel/showcase-assemblies";
@@ -945,6 +946,13 @@ function CadAssemblyGroup({
     setSelectedBody(selectedBodyId === inst.bodyId ? null : inst.bodyId);
   };
 
+  const customSpec = useWorkbenchStore((s) => s.customSpec);
+  const customJointValues = useWorkbenchStore((s) => s.customJointValues);
+  const composedJointMatrices = useMemo(() => {
+    if (!customSpec?.joints || customSpec.joints.length === 0) return null;
+    return composeCustomKinematics(instances, customSpec.joints, customJointValues);
+  }, [instances, customSpec?.joints, customJointValues]);
+
   return (
     <group>
       {instances.map((inst, idx) => {
@@ -966,7 +974,8 @@ function CadAssemblyGroup({
             ? (firstStepByPartId.get(part.partId) ?? 0) < timelineStep
             : false;
 
-        const mat4 = new THREE.Matrix4().fromArray(inst.matrix16);
+        const baseMatrix = composedJointMatrices?.get(inst.bodyId) ?? inst.matrix16;
+        const mat4 = new THREE.Matrix4().fromArray(baseMatrix);
         if (explodeAmount > 0.001 && mode === "editor") {
           const offset = new THREE.Matrix4().makeTranslation(
             inst.explodeDir[0] * explodeAmount,

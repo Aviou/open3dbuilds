@@ -30,6 +30,7 @@ import { FeatureTimelineBar } from "@/components/studio/FeatureTimelineBar";
 import { VersionHistoryDrawer } from "@/components/studio/VersionHistoryDrawer";
 import { ProjectsDrawer } from "@/components/studio/ProjectsDrawer";
 import { HowToPrintModal } from "@/components/studio/ExportMenu";
+import { WebglErrorBoundary } from "@/components/viewport/WebglErrorBoundary";
 import { BuildItOverlayUI } from "@/components/simulation/BuildItStudio";
 import { TryItOverlayUI } from "@/components/simulation/TryItSandbox";
 import { StressTestPanel } from "@/components/simulation/StressTestPanel";
@@ -67,6 +68,24 @@ export default function WorkbenchShell() {
   useWorkbenchKeyboardShortcuts();
   // Inert unless the page was opened with ?bridge=<id> by a local coding agent.
   useBridgeSession();
+
+  // Mobile virtual keyboard height sync via visualViewport so the composer stays visible
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.visualViewport) return;
+    const vv = window.visualViewport;
+    const update = () => {
+      const keyboardPx = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+      document.documentElement.style.setProperty("--o3d-vk-height", keyboardPx > 100 ? `${keyboardPx}px` : "0px");
+    };
+    update();
+    vv.addEventListener("resize", update);
+    vv.addEventListener("scroll", update);
+    return () => {
+      vv.removeEventListener("resize", update);
+      vv.removeEventListener("scroll", update);
+      document.documentElement.style.removeProperty("--o3d-vk-height");
+    };
+  }, []);
 
   const activeView = useWorkbenchStore((s) => s.activeView);
   const assemblyId = useWorkbenchStore((s) => s.assemblyId);
@@ -335,7 +354,9 @@ function WorkbenchView() {
         <TopModeBar />
 
         <div className="relative flex-1 overflow-hidden">
-          <ViewportStage />
+          <WebglErrorBoundary>
+            <ViewportStage />
+          </WebglErrorBoundary>
 
           {/* Empty / Generating state for a fresh prompt build */}
           {showEmptyGenerating && (

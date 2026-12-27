@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import { analyzeStaticTipping } from "@/lib/physics/tip-analysis";
+import { recordCanvasClip } from "@/lib/export/mp4-muxer";
 import { SHOWCASE_ASSEMBLIES } from "@/lib/kernel/showcase-assemblies";
 import { CUSTOM_TRY_IT_SCENES } from "@/lib/kernel/custom-metadata";
 import { getTactileCadMaterial } from "@/lib/assets/material-cache";
@@ -997,6 +998,39 @@ export function TryItOverlayUI() {
   const instances = useWorkbenchStore((s) => s.instances);
   const setMode = useWorkbenchStore((s) => s.setMode);
   const setActiveTool = useWorkbenchStore((s) => s.setActiveTool);
+  const showToast = useWorkbenchStore((s) => s.showToast);
+  const projectTitle = useWorkbenchStore((s) => s.projectTitle);
+  const [recordingPct, setRecordingPct] = useState<number | null>(null);
+
+  const handleSaveMp4 = async () => {
+    if (recordingPct !== null) return;
+    const canvas = document.querySelector("canvas");
+    if (!canvas) {
+      showToast("3D canvas is not ready to record yet.");
+      return;
+    }
+    setRecordingPct(0);
+    setTryItPlaying(true);
+    try {
+      const { blob, ext } = await recordCanvasClip(canvas, {
+        durationSec: 4,
+        fps: 30,
+        onProgress: (pct) => setRecordingPct(pct),
+      });
+      const slug = (projectTitle || "open3dbuilds").toLowerCase().replace(/[^a-z0-9]+/g, "-") || "clip";
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${slug}-tryit.${ext}`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast(`Saved ${slug}-tryit.${ext} (${(blob.size / 1024).toFixed(0)} KB)`);
+    } catch (err) {
+      showToast(`Video export failed: ${err instanceof Error ? err.message : "unsupported browser"}`);
+    } finally {
+      setRecordingPct(null);
+    }
+  };
 
   const staticTipReport = useMemo(
     () => (mode === "try_it" && parts.length > 0 ? analyzeStaticTipping(parts, instances) : null),
@@ -1100,6 +1134,17 @@ export function TryItOverlayUI() {
           >
             <RotateCcw className="h-3.5 w-3.5" />
             <span>Reset</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="try-it-record-btn"
+            disabled={recordingPct !== null}
+            onClick={() => void handleSaveMp4()}
+            className="flex h-7 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[12px] font-medium text-[#000000bb] hover:bg-black/5 disabled:opacity-50"
+            title="Record a 4-second WebCodecs MP4 clip of the live 3D simulation"
+          >
+            <span>{recordingPct !== null ? `Rec ${recordingPct}%` : "Save MP4"}</span>
           </button>
 
           <button
