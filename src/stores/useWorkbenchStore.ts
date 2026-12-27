@@ -21,6 +21,11 @@ import type {
   ShowcaseAssemblyId,
 } from "@/lib/kernel/showcase-assemblies";
 import {
+  loadSpecExample,
+  SPEC_EXAMPLE_CARDS,
+  type SpecExampleId,
+} from "@/lib/kernel/spec-examples";
+import {
   createSnapshotFromBuild,
   type ProjectVersionSnapshot,
 } from "@/lib/vfs/project-store";
@@ -388,6 +393,7 @@ export interface WorkbenchState {
   setMode: (mode: WorkspaceMode) => void;
   goHome: () => void;
   openExample: (id: ShowcaseAssemblyId) => void;
+  openSpecExample: (id: SpecExampleId) => void;
   startPromptBuild: (prompt: string, attachments?: ReferenceImageAttachment[]) => void;
   clearActiveModelForNewBuild: (title?: string) => void;
   setGenerationError: (
@@ -536,6 +542,24 @@ function defaultParamsRecord(def: ShowcaseAssemblyDefinition): Record<string, nu
     rec[p.key] = p.value;
   }
   return rec;
+}
+
+function initialChatForSpecExample(id: SpecExampleId, title: string, description: string): ChatMessage[] {
+  const card = SPEC_EXAMPLE_CARDS.find((c) => c.id === id);
+  return [
+    {
+      id: `sys-welcome-${id}`,
+      role: "assistant",
+      timestamp: "Just now",
+      content: `I've built **${title}** from a CAD DSL spec — the same payload the agent bridge pushes into this workbench, so you can ask for changes to it the way you would to anything you prompt from scratch. ${description} Drag the sliders in **Parts**, explode the assembly, or step through the print in **Build it**.`,
+      artifactCard: {
+        title,
+        version: "v1",
+        partCount: card?.partCount ?? 0,
+        massGrams: card?.massGrams ?? 0,
+      },
+    },
+  ];
 }
 
 function initialChatForAssembly(def: ShowcaseAssemblyDefinition): ChatMessage[] {
@@ -768,6 +792,40 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     void get()
       .loadShowcaseAssembly(id)
       .then(() => set({ activeView: "workbench", mode: "editor" }));
+  },
+
+  openSpecExample: (id) => {
+    // Spec-backed examples go through `setCustomAssembly`, exactly like an AI-authored
+    // model, so there is no second kernel path to keep in step. The extra resets here are
+    // the ones `setCustomAssembly` leaves alone because a mid-session edit must keep them.
+    void loadSpecExample(id).then((spec) => {
+      if (typeof document !== "undefined") {
+        document.documentElement.removeAttribute("data-by-hand");
+      }
+      set({
+        parts: [],
+        instances: [],
+        diagnostics: [],
+        overlapHits: [],
+        showInterferenceOverlay: false,
+        selectedBodyId: null,
+        explodeAmount: 0,
+        sectionEnabled: false,
+        measurePoints: [],
+        pinNotes: [],
+        activePinId: null,
+        limitGuard: { status: "idle" as const, testedCount: 0, passedCount: 0, results: [] },
+        featureSteps: [],
+        timelineStep: 0,
+        timelinePlaying: false,
+        buildStepIndex: 0,
+        buildProgress: 0.45,
+        buildViewBed: false,
+        chatMessages: initialChatForSpecExample(id, spec.title, spec.description),
+      });
+      get().setCustomAssembly(spec);
+      set({ activeView: "workbench", mode: "editor" });
+    });
   },
 
   startPromptBuild: (prompt, attachments) => {

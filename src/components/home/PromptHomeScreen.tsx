@@ -25,7 +25,7 @@ import {
   X,
 } from "lucide-react";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
-import { SHOWCASE_CARDS } from "@/lib/kernel/showcase-cards";
+import { GALLERY_CARDS } from "@/lib/kernel/gallery-cards";
 import { isByokVerified, byokShortLabel } from "@/lib/ai/byok";
 import { GITHUB_ISSUES_URL, GITHUB_REPO_URL, LICENSE_URL } from "@/lib/links";
 import { IsoLogoMark } from "@/components/studio/IsoLogoMark";
@@ -68,6 +68,7 @@ const WORKFLOW_MODES = [
 
 export function PromptHomeScreen() {
   const openExample = useWorkbenchStore((s) => s.openExample);
+  const openSpecExample = useWorkbenchStore((s) => s.openSpecExample);
   const openApiKeyModal = useWorkbenchStore((s) => s.openApiKeyModal);
   const openSettingsModal = useWorkbenchStore((s) => s.openSettingsModal);
   const setImportModalOpen = useWorkbenchStore((s) => s.setImportModalOpen);
@@ -403,14 +404,14 @@ export function PromptHomeScreen() {
           </div>
         </section>
 
-        {/* 4 curated interactive example cards — no API key, no sign-up */}
+        {/* Curated interactive example cards — no API key, no sign-up */}
         <section className="mt-14" aria-labelledby="examples-heading">
           <div className="mb-3.5 flex items-baseline gap-2">
             <h2
               id="examples-heading"
               className="text-[13px] font-semibold uppercase tracking-[0.07em] text-[#16191d88]"
             >
-              Or explore 4 engineered examples
+              Or explore {GALLERY_CARDS.length} engineered examples
             </h2>
             <span className="text-[12px] text-[#16191d66]">
               Every one opens instantly — no API key, no sign-up
@@ -418,12 +419,12 @@ export function PromptHomeScreen() {
           </div>
 
           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
-            {SHOWCASE_CARDS.map((card, idx) => (
+            {GALLERY_CARDS.map((card, idx) => (
               <button
                 key={card.id}
                 type="button"
                 data-testid={`example-card-${card.id}`}
-                onClick={() => openExample(card.id)}
+                onClick={() => (card.kind === "spec" ? openSpecExample(card.id) : openExample(card.id))}
                 className="group flex flex-col overflow-hidden rounded-[14px] border border-black/[0.085] bg-white text-left shadow-[0_1px_2px_rgba(22,25,29,0.04)] transition hover:-translate-y-0.5 hover:border-[#2563eb]/35 hover:shadow-[0_8px_26px_-10px_rgba(22,25,29,0.26)]"
               >
                 <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#f2f0ea]">
