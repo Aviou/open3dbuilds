@@ -209,11 +209,14 @@ export default function WorkbenchShell() {
       kickOffOverlapCheck(curSt.parts, curSt.instances, ++buildSeqRef.current);
       return;
     }
+    // Any other signature is stale; left in place it could skip a needed rebuild later.
+    (window as unknown as { __o3dPrebuiltSig?: string }).__o3dPrebuiltSig = undefined;
     if (lastBuiltSigRef.current === buildSig && useWorkbenchStore.getState().parts.length > 0) {
       setIsBuilding(false);
       return;
     }
     const seq = ++buildSeqRef.current;
+    const isAiDraft = useWorkbenchStore.getState().chatBusy;
     setIsBuilding(true);
     const timer = setTimeout(() => {
       const supervisor = getCadKernelSupervisor();
@@ -228,7 +231,12 @@ export default function WorkbenchShell() {
         .then((res) => {
           if (seq !== buildSeqRef.current) return;
           lastBuiltSigRef.current = buildSig;
-          setBuildResult(res);
+          // While an AI run is in progress its drafts must not claim v1: the refinement loop
+          // commits exactly one version when it finishes. A draft that outlives a stopped run
+          // is still a draft.
+          setBuildResult(res, undefined, undefined, {
+            skipVersionCommit: isAiDraft || useWorkbenchStore.getState().chatBusy,
+          });
 
           // Kick off background skewed 120×120 overlap worker verification
           kickOffOverlapCheck(res.parts, res.instances, seq);

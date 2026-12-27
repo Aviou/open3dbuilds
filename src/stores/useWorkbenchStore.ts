@@ -1,3 +1,4 @@
+import { SESSION_STORAGE_KEY } from "@/lib/crash-report";
 import { create } from "zustand";
 import type {
   BedPlacement,
@@ -528,7 +529,6 @@ export interface WorkbenchState {
 const BYOK_STORAGE_KEY = "open3dbuilds:byok:v2";
 const SETTINGS_STORAGE_KEY = "open3dbuilds:cad-settings:v1";
 const PRINTER_STORAGE_KEY = "open3dbuilds:printer:v1";
-const SESSION_STORAGE_KEY = "open3dbuilds:session:v1";
 
 function defaultParamsRecord(def: ShowcaseAssemblyDefinition): Record<string, number> {
   const rec: Record<string, number> = {};

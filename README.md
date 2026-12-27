@@ -136,24 +136,24 @@ verified flag so a stale credential can never be trusted.
 
 | Provider | Protocol | Default model |
 | :-- | :-- | :-- |
-| Anthropic | Anthropic | `claude-sonnet-4-5` |
-| OpenAI | OpenAI | `gpt-4o` |
-| Google Gemini | Google | `gemini-2.5-pro` |
-| DeepSeek | OpenAI-compatible | `deepseek-chat` |
+| Anthropic | Anthropic | `claude-sonnet-5-6` |
+| OpenAI | OpenAI | `gpt-6.2-sol` |
+| Google Gemini | Google | `gemini-4-neon` |
+| DeepSeek | OpenAI-compatible | `deepseek-flash` |
 | xAI Grok | OpenAI-compatible | `grok-3` |
 | Qwen / Bailian | OpenAI-compatible | `qwen-max` |
 | Kimi / Moonshot | OpenAI-compatible | `moonshot-v1-auto` |
 | Zhipu GLM | OpenAI-compatible | `glm-4-plus` |
-| SiliconFlow | OpenAI-compatible | `deepseek-ai/DeepSeek-V3` |
+| SiliconFlow | OpenAI-compatible | `deepseek-ai/DeepSeek-V4.1-Flash` |
 | Groq | OpenAI-compatible | `llama-3.3-70b-versatile` |
 | Together AI | OpenAI-compatible | `Qwen/Qwen2.5-Coder-32B-Instruct` |
-| OpenRouter | OpenAI-compatible | `anthropic/claude-sonnet-4.5` |
-| Vercel AI Gateway | OpenAI-compatible | `anthropic/claude-sonnet-4.5` |
+| OpenRouter | OpenAI-compatible | `anthropic/claude-sonnet-5.6` |
+| Vercel AI Gateway | OpenAI-compatible | `anthropic/claude-sonnet-5.6` |
 | Ollama | OpenAI-compatible | `qwen2.5-coder:32b`, local, no key |
 | LM Studio | OpenAI-compatible | `local-model`, local, no key |
 | vLLM / LiteLLM | OpenAI-compatible | `Qwen/Qwen2.5-Coder-32B-Instruct` |
-| Custom OpenAI-compatible | OpenAI | `gpt-4o`, your own base URL |
-| Custom Anthropic-compatible | Anthropic | `claude-sonnet-4-5`, your own base URL |
+| Custom OpenAI-compatible | OpenAI | `gpt-6.2-sol`, your own base URL |
+| Custom Anthropic-compatible | Anthropic | `claude-sonnet-5-6`, your own base URL |
 
 **What stays local.** The key is written to `localStorage` under `open3dbuilds:byok:v2` and sent as a request
 header. The server holds it only for the duration of one upstream call. There is no database, no session
