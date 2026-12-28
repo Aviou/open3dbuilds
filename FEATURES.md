@@ -1,0 +1,41 @@
+# Engineering feature matrix
+
+Baseline A is open3dbuilds/open3dbuilds at 81a0f585. Backend B is
+limin112/Open3DBuilds at 1086cc4 under [vendor/cadquery](vendor/cadquery).
+The editor remains usable without the local backend. See [setup and test
+commands](ENGINEERING.md). A row marked CLI requires a trusted local project.
+Access to a backend command alone does not imply browser parity.
+
+| Workflow | Entry point | Evidence and scope |
+| --- | --- | --- |
+| Prompt, images, local and hosted models | A workbench, [model router](src/lib/ai/model-router.ts) | Existing provider and editor workflow. No external model needed in the tests below. |
+| Live iteration, snapshots, notes | A [agent bridge](packages/agent-skill), B [canvas](vendor/cadquery/skills/open3dbuilds/references/canvas.md) | Separate sessions. B warm, try, step and replay run locally. A workbench annotations do not automatically become B notes. |
+| STEP handoff | Export → Engineering ZIP or Local build & FEM | [CLI integration](scripts/engineering-test.py), [browser](scripts/engineering-e2e.py). Geometry only, no parametric tree. |
+| Other B inputs | CLI engine init and inspect | STEP, STL, OBJ, 3MF, SVG and DXF via [input guide](vendor/cadquery/skills/open3dbuilds/references/inputs.md). Browser bridge accepts STEP or a separate KiCad board. |
+| Versioning and restore | Engineering history, CLI history and restore | Browser test reloads the origin, branches from saved inputs and restores the original result. Disk projects retain editable source. Browser revisions are independent from disk versions. |
+| Validation and archive | Build and verify, CLI verify | Reopen exports, inspect warnings and overlap report. Download ZIP with offline studio and kit. No manufacturing approval. |
+| Measurements, sections, sketches, instructions | Embedded B Studio | Browser test opens the viewer. Offline edits export changes JSON. Apply to a matching local project with [build --changes](vendor/cadquery/skills/open3dbuilds/references/versions.md). |
+| Kinematics and assembly | A simulation, B [motion scenarios](vendor/cadquery/skills/open3dbuilds/references/motion.md) | B paths and spin trials require authored design.py scenarios. Static STEP contains no joint definitions. |
+| Printer selection and plate layout | Print settings and bed comparison | [Input validation](tests/print-options.test.ts), TEST_PRINT. Custom beds, exclusion zones, part selection, color, margins, hints, nozzle, infill, walls and layers. CLI import-printers extends the local list. |
+| Software slicing | Slicer check | TEST_SLICE with OrcaSlicer and A1 mini. [Failure test](scripts/engineering-test.py) for missing profiles. Bambu Studio and other machines require separate verification. |
+| CAD documents and drawings | FreeCAD + PDF | [FreeCAD exporter](scripts/freecad_review.py) validates reopened FCStd. Browser downloads document and orthographic sheets. Static solids, no reconstructed constraints. |
+| Mechanical analysis | Linear static FEM | [Axial reference](scripts/engineering-test.py), browser load change from 48 to 96 N. Isotropic linear elasticity on a single solid. |
+| Thermal expansion, pressure and convection | Steady heat + thermal expansion | [Analytical checks](scripts/thermal-test.py), TEST_THERMAL. No transient, contact or nonlinear solver. |
+| Automatic correction | Auto mesh | [Mesh tests](scripts/mesh-test.py), TEST_MESH. Bounded size adjustments, no automatic changes to physical dimensions or loads. |
+| Agent feedback | Review agent feedback → Append to chat draft | [Feedback tests](tests/feedback.test.ts). Explicit send, no autonomous external calls. |
+| PCB enclosure | Import → KiCad PCB | [Geometry checks](scripts/enclosure-test.py), [browser](scripts/enclosure-e2e.py). Tray and lid from outline, holes and connector courtyards. No populated-board clearance certification. |
+| Rust kernel evaluation | [Interchange benchmark](benchmarks/README.md) | Six fixtures including a tray and drilled plate. Retain OpenCascade for solid exchange. |
+
+## Combined browser regression
+
+Use the Python environment, FreeCAD and slicer paths described in
+[ENGINEERING.md](ENGINEERING.md), plus Playwright with Chromium installed.
+Run sequentially in a clean checkout with no other Next process.
+
+    TEST_SLICE=1 TEST_PRINT=1 TEST_MESH=1 TEST_THERMAL=1 python scripts/engineering-e2e.py
+    python scripts/enclosure-e2e.py
+
+The combined run at c49eb90 passed the slicer, stored print settings, load
+change, restore, thermal surface and feedback checks with FreeCAD enabled.
+The fixture mounts the real engineering dialog and route on a temporary
+loopback page. It does not exercise a live LLM account or physical printer.

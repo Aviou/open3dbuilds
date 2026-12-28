@@ -1,4 +1,4 @@
-> **Fork** · [Local CadQuery builds, FEM, verification and FreeCAD review](ENGINEERING.md)
+> **Fork** · [Local CadQuery builds, FEM, verification and FreeCAD review](ENGINEERING.md) · [Feature matrix](FEATURES.md)
 
 <div align="center"><a name="readme-top"></a>
 
