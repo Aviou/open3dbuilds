@@ -1,0 +1,87 @@
+import { spawn } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { zipSync } from "fflate";
+
+export const runtime = "nodejs";
+let busy = false;
+const limit = 16 * 1024 ** 2;
+const error = (message: string, status: number) => Response.json({message}, {status});
+
+function run(python: string, args: string[], signal: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    const child = spawn(python, ["scripts/engineering.py", ...args], {
+      detached: true, stdio: ["ignore","ignore","pipe"],
+      env: { NODE_ENV: process.env.NODE_ENV, PATH: process.env.PATH, HOME: process.env.HOME, OPENBLAS_NUM_THREADS:"1" },
+    });
+    let log = "";
+    child.stderr.on("data", chunk => { log = (log + chunk).slice(-4096); });
+    const stop = () => {
+      if (child.pid) try { process.kill(-child.pid, "SIGKILL"); } catch { /* already stopped */ }
+    };
+    const timer = setTimeout(stop, 180000);
+    signal.addEventListener("abort", stop);
+    if (signal.aborted) stop();
+    child.on("error", err => reject(err));
+    child.on("close", code => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", stop);
+      if (code === 0) resolve();
+      else reject(new Error(log || "Engine stopped or timed out"));
+    });
+  });
+}
+
+export async function POST(req: Request) {
+  const host = req.headers.get("host") || "";
+  const python = process.env.ENGINEERING_PYTHON;
+  if (!python || process.platform !== "linux") return error("Enable ENGINEERING_PYTHON on a local Linux server.",403);
+  if (!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host) ||
+      req.headers.get("origin") !== "http://" + host || req.headers.get("x-forwarded-host") && req.headers.get("x-forwarded-host") !== host ||
+      req.headers.get("content-type") !== "application/step") return error("Local requests only",403);
+  const size = Number(req.headers.get("content-length"));
+  if (!Number.isInteger(size) || size < 1 || size > limit || !req.body) return error("STEP must be 1 byte to 16 MiB",413);
+  if (busy) return error("Another build is running",409);
+  let study;
+  const raw = req.headers.get("x-study");
+  if (raw) {
+    try {
+      const {key,fixed,loaded,force,young,poisson,size} = JSON.parse(raw);
+      const face = (v: unknown) => typeof v === "string" && /^[+-][xyz]$/.test(v);
+      if (typeof key !== "string" || !/^part\d{3}$/.test(key) || !face(fixed) || !face(loaded) || fixed === loaded ||
+          !Array.isArray(force) || force.length !== 3 || !force.every(Number.isFinite) || !(Math.hypot(...force) > 0) ||
+          ![young,poisson,size].every(Number.isFinite) || young <= 0 || poisson < 0 || poisson >= .5 || size < .2 || size > 100)
+        return error("Check part, faces, nonzero force and material values.",400);
+      study = {key,fixed,loaded,force,young,poisson,size};
+    } catch { return error("Invalid study",400); }
+  }
+  busy = true;
+  let dir;
+  try {
+    const bytes = new Uint8Array(await req.arrayBuffer());
+    if (bytes.length !== size || !new TextDecoder().decode(bytes.slice(0,128)).includes("ISO-10303-21")) return error("Invalid STEP",400);
+    dir = await mkdtemp(join(tmpdir(),"cad-"));
+    const src = join(dir,"model.step"), dest = join(dir,"project");
+    await writeFile(src, bytes);
+    const args = [src,dest];
+    if (study) {
+      const file = join(dir,"case.json");
+      await writeFile(file,JSON.stringify(study));
+      args.push("--study",file);
+    }
+    await run(python,args,req.signal);
+    const zip = zipSync({
+      "index.html": await readFile(join(dest,"index.html")),
+      "kit.zip": await readFile(join(dest,"kit.zip")),
+      "report.json": await readFile(join(dest,"versions/v001/files/report.json")),
+    },{level:1});
+    return new Response(new Uint8Array(zip),{headers:{"Content-Type":"application/zip","Cache-Control":"no-store"}});
+  } catch (e) {
+    console.error("Engineering build",e);
+    return error("Build failed. Check solid geometry, part number, planar faces and mesh size. See local server log.",422);
+  } finally {
+    busy = false;
+    if (dir) await rm(dir,{recursive:true,force:true});
+  }
+}

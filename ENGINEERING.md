@@ -57,3 +57,25 @@ No feature history is reconstructed.
     python scripts/engineering.py engine selftest --full
     pnpm typecheck
     pnpm test
+
+## Local browser integration
+
+After installing both Python requirements above and the web dependencies,
+run on a single-user Linux machine with a loopback-only listener:
+
+    ENGINEERING_PYTHON="$PWD/.venv/bin/python" pnpm exec next dev -H 127.0.0.1
+
+Open http://127.0.0.1:3000 and choose Export → Local build & FEM.
+Start with a build without FEM to check the imported part order. For a study
+select the 1-based solid index, extremal planar faces, force components,
+Young's modulus, Poisson ratio and mesh size. The example defaults describe
+the axial reference case only. Review the warnings in the report. The output
+archive includes the offline studio, report.json and kit.zip. Save it before
+closing the dialog. Each run uses a temporary v001 project. Changes to the
+workbench require a new snapshot.
+
+This optional route is off by default. Never expose it via a proxy or public
+listener. Host and origin checks do not authenticate local clients. Native CAD
+processing is not sandboxed. Only submit trusted STEP models. One job per
+process, 16 MiB STEP limit and 180 second subprocess timeout. Use the CLI for
+persistent history, slicer checks and larger models.

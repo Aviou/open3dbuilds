@@ -1,5 +1,6 @@
 "use client";
 
+import { EngineeringDialog } from "./EngineeringDialog";
 import React, { useEffect, useState } from "react";
 import {
   Box,
@@ -40,6 +41,7 @@ export function ExportMenu({
   /** Incrementing this from a parent (e.g. Share) opens this dropdown. */
   openSignal?: number;
 }) {
+  const [snapshot, setSnapshot] = useState<Uint8Array>();
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
@@ -136,7 +138,7 @@ export function ExportMenu({
     }
   };
 
-  const handleExport = (fmt: "3mf" | "stl" | "shop_zip" | "step", engineering = false) => {
+  const handleExport = (fmt: "3mf" | "stl" | "shop_zip" | "step", engineering: boolean | "local" = false) => {
     setOpen(false);
     if (useWorkbenchStore.getState().hasUnsavedDraft) {
       useWorkbenchStore.getState().commitUnsavedDraft("Auto-saved before export");
@@ -187,6 +189,7 @@ export function ExportMenu({
         showToast(`Exported ${slug}-for-shop.zip (deduplicated flattened STLs + notes)`);
       } else if (fmt === "step") {
         const saveStep = (data: Uint8Array) => {
+          if (engineering === "local") { setSnapshot(data); return; }
           if (engineering) {
             downloadBinaryFile(zipSync({ "model.step": data }), `${slug}-engineering.zip`, "application/zip");
           } else {
@@ -203,7 +206,7 @@ export function ExportMenu({
             .then((res) => {
               if (res.ok && res.bytes && res.bytes.byteLength > 0) {
                 const check = verifyStepBytes(res.bytes);
-                saveStep(res.bytes);
+                saveStep(res.bytes); if (engineering === "local") return;
                 const warnNote = res.warnings?.length ? ` · ⚠︎ ${res.warnings[0]}` : "";
                 showToast(
                   check.ok
@@ -213,7 +216,7 @@ export function ExportMenu({
               } else {
                 const bytes = buildStepAp242(projectTitle, parts, exportInstances);
                 const check = verifyStepBytes(bytes);
-                saveStep(bytes);
+                saveStep(bytes); if (engineering === "local") return;
                 showToast(
                   check.ok
                     ? `Exported ${slug}.step (AP242 watertight solid · ${(bytes.byteLength / 1024).toFixed(0)} KB · ${check.solidCount} solid${check.solidCount === 1 ? "" : "s"} verified)`
@@ -225,7 +228,7 @@ export function ExportMenu({
         }
         const bytes = buildStepAp242(projectTitle, parts, exportInstances);
         const check = verifyStepBytes(bytes);
-        saveStep(bytes);
+        saveStep(bytes); if (engineering === "local") return;
         showToast(
           check.ok
             ? `Exported ${slug}.step (AP242 faceted solid · ${(bytes.byteLength / 1024).toFixed(0)} KB · ${check.solidCount} solid${check.solidCount === 1 ? "" : "s"} verified)`
@@ -239,6 +242,7 @@ export function ExportMenu({
 
   return (
     <div className="relative">
+      {snapshot && <EngineeringDialog step={snapshot} close={()=>setSnapshot(undefined)}/>}
       <button
         type="button"
         data-testid="export-menu-btn"
@@ -317,6 +321,10 @@ export function ExportMenu({
               </div>
             </button>
             <div className="my-1 border-t border-black/8" />
+            <button type="button" onClick={() => handleExport("step", "local")}
+              className="w-full rounded-lg px-2.5 py-2 text-left text-[13px] hover:bg-black/5">
+              Local build &amp; FEM
+            </button>
             <button type="button" onClick={() => handleExport("step", true)}
               className="w-full rounded-lg px-2.5 py-2 text-left text-[13px] hover:bg-black/5">
               Engineering ZIP · CadQuery
