@@ -10,11 +10,12 @@ let busy = false;
 const limit = 16 * 1024 ** 2;
 const error = (message: string, status: number) => Response.json({message}, {status});
 
-function run(python: string, args: string[], signal: AbortSignal) {
+function run(python: string, args: string[], signal: AbortSignal, board=false) {
   return new Promise<void>((resolve, reject) => {
-    const child = spawn(python, ["scripts/engineering.py", ...args], {
+    const child = spawn(python, [board?"scripts/enclosure.py":"scripts/engineering.py", ...args], {
       detached: true, stdio: ["ignore","ignore","pipe"],
       env: {
+        KICAD_PYTHON: process.env.KICAD_PYTHON,
         FREECAD_PYTHON: process.env.FREECAD_PYTHON, FREECAD_LIB: process.env.FREECAD_LIB,
         SLICER_ENGINE: process.env.SLICER_ENGINE, SLICER_BINARY: process.env.SLICER_BINARY,
         SLICER_PROFILES: process.env.SLICER_PROFILES,
@@ -62,15 +63,49 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
+  const board=req.headers.get("content-type")==="application/x-kicad-pcb";
   const host = req.headers.get("host") || "";
   const python = process.env.ENGINEERING_PYTHON;
   if (!python || process.platform !== "linux") return error("Enable ENGINEERING_PYTHON on a local Linux server.",403);
   if (!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host) ||
       req.headers.get("origin") !== "http://" + host || req.headers.get("x-forwarded-host") && req.headers.get("x-forwarded-host") !== host ||
-      req.headers.get("content-type") !== "application/step") return error("Local requests only",403);
+      (!board && req.headers.get("content-type") !== "application/step")) return error("Local requests only",403);
   const size = Number(req.headers.get("content-length"));
-  if (!Number.isInteger(size) || size < 1 || size > limit || !req.body) return error("STEP must be 1 byte to 16 MiB",413);
+  if (!Number.isInteger(size) || size < 1 || size > limit || !req.body) return error("Input must be 1 byte to 16 MiB",413);
   if (busy) return error("Another build is running",409);
+  if(board){
+    if(!process.env.KICAD_PYTHON?.startsWith("/")) return error("Configure KICAD_PYTHON on the local server.",403);
+    let params;
+    try{
+      const {wall,gap,lift,head,port}=JSON.parse(req.headers.get("x-enclosure")||"");
+      if(![wall,gap,lift,head,port].every(Number.isFinite)||wall<1||wall>6||gap<.3||gap>5||
+        lift<2||lift>30||head<5||head>100||port<1||port>head-3)
+        return error("Check dimensions. Allow at least 3 mm above the connector.",400);
+      params={wall,gap,lift,head,port};
+    }catch{return error("Invalid enclosure parameters.",400)}
+    busy=true;
+    let folder;
+    try{
+      const bytes=new Uint8Array(await req.arrayBuffer());
+      if(bytes.length!==size||!/^\s*\(kicad_pcb\s/.test(new TextDecoder().decode(bytes.slice(0,128))))
+        return error("Expected a KiCad PCB file.",400);
+      folder=await mkdtemp(join(tmpdir(),"board-"));
+      const src=join(folder,"input.kicad_pcb"), config=join(folder,"options.json");
+      await writeFile(src,bytes);
+      await writeFile(config,JSON.stringify(params));
+      await run(python,[src,folder,config],req.signal,true);
+      const files:Record<string,Uint8Array>={};
+      for(const name of ["enclosure.step","tray.step","lid.step","tray.stl","lid.stl","enclosure.json"])
+        files[name]=await readFile(join(folder,name));
+      return new Response(new Uint8Array(zipSync(files)),{headers:{"Content-Type":"application/zip","Cache-Control":"no-store"}});
+    }catch(e){
+      console.error("Enclosure build",e);
+      return error("Check the KiCad installation, closed outline, mounting holes and corner clearances.",422);
+    }finally{
+      busy=false;
+      if(folder)await rm(folder,{recursive:true,force:true});
+    }
+  }
   const printer=req.headers.get("x-printer");
   if(printer && (!/^[a-z0-9-]+$/.test(printer) || !Object.hasOwn(await machines(),printer)))
     return error("Unknown printer",400);

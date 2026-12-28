@@ -10,6 +10,7 @@
 // the chat thread, so the next message can ask for a change to a part the user did not
 // design — subject to the same verified-API-key gate as everything else.
 
+import { BoardEnclosure } from "./BoardEnclosure";
 import React, { useEffect, useRef, useState } from "react";
 import { AlertCircle, FileUp, Loader2, Ruler, UploadCloud, X } from "lucide-react";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
@@ -55,11 +56,11 @@ export function ImportModal() {
 
   if (!open) return null;
 
-  const handleFile = async (file: File) => {
+  const handleFile = async (file: File,stepBodies?:File[]) => {
     setPhase({ state: "reading", fileName: file.name });
     try {
       const { importFile, digestToMarkdown } = await import("@/lib/importers");
-      const { model, digests } = await importFile(file, { widthMm, thicknessMm });
+      const { model, digests } = await importFile(file, { widthMm, thicknessMm, stepBodies });
 
       loadImportedModel(model, digests);
 
@@ -123,7 +124,8 @@ export function ImportModal() {
           </button>
         </div>
 
-        <div className="px-5 py-4">
+        <div className="max-h-[78vh] overflow-y-auto px-5 py-4">
+          <BoardEnclosure openModel={handleFile}/>
           <input
             ref={inputRef}
             type="file"

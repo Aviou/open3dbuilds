@@ -214,3 +214,46 @@ differ from the current workbench. Check the revision before making edits.
     node --import ./tests/register-paths.mjs --test tests/feedback.test.ts
 
 The browser fixture tests the handoff callback, not an external LLM request.
+
+## KiCad board enclosure
+
+Install KiCad with the pcbnew Python bindings (tested with KiCad 10.0.8 on
+Debian). Set the system interpreter separately from the CadQuery interpreter.
+
+    export KICAD_PYTHON=/usr/bin/python3
+    "$KICAD_PYTHON" -c 'import pcbnew; print(pcbnew.GetBuildVersion())'
+    ENGINEERING_PYTHON="$PWD/.venv/bin/python" pnpm exec next dev -H 127.0.0.1
+
+Open Import → KiCad PCB → enclosure. Select a trusted .kicad_pcb file and
+enter wall thickness, lateral clearance per side, support height, space above
+the board and connector height including desired vertical clearance. The
+local server receives the entire board file. The ZIP contains the assembly
+STEP, separate tray and lid STEP/STL files and enclosure.json. Opening the
+STEP imports the geometry into the existing workbench. Keep the ZIP to
+preserve the analytic originals. Regenerate from the PCB to change dimensions.
+
+The rectangular tray uses the bounding box of one closed outline and board
+thickness. Coordinates are relative to its lower left with positive Y upwards.
+H-numbered footprints and MountingHole library items with one round drill
+1.5–6 mm become through-bolt bosses matching the nominal drill diameter.
+No fasteners, threads, counterbores or inserts are modeled. J-numbered front
+footprints with a single courtyard within 1 mm of a unique envelope edge
+produce vertical slots. The removable locating lid fills the upper portion
+of each slot and has 0.25 mm lateral rim clearance. It has no latch or seal.
+
+Verify all assumed connector directions and heights, rear-side components,
+headroom, screw access, cable mating and manufacturing clearances. Courtyards
+are approximate envelopes. Nonrectangular board outlines are enclosed by
+their rectangle. Board cutouts and component 3D models are not imported.
+The build checks solid validity, board envelope and lid overlap, and STEP
+reimport. It cannot certify fit of the populated PCB.
+
+Run separately with no other Next process in the checkout:
+
+    python scripts/enclosure-test.py
+    python scripts/enclosure-e2e.py
+
+The fixture uses a 60 × 40 × 1.6 mm board with two 3.2 mm holes and one
+right-edge connector. The geometry test probes the exported solids and
+rejects insufficient corner and mounting clearances. The browser test uses
+the real import dialog, local engine and STEP reader.

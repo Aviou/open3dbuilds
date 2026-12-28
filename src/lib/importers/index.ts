@@ -90,6 +90,8 @@ function finalizeImportedPart(
 }
 
 export interface ImportOptions extends Partial<VectorImportOptions> {
+  /** Separate analytic STEP bodies, already in assembly coordinates. */
+  stepBodies?:File[];
   /** Vector thickness, used for both SVG extrusion and DXF extrusion. */
   thicknessMm?: number;
 }
@@ -119,6 +121,11 @@ async function parseFile(
   }
   if (format === "step") {
     const { importStep } = await import("./import-step");
+    if(opts.stepBodies?.length){
+      const meshes:RawImportedMesh[]=[];
+      for(const body of opts.stepBodies) meshes.push(...await importStep(await body.text(),body.name));
+      return {meshes,warnings:[]};
+    }
     return { meshes: await importStep(await file.text(), file.name), warnings: [] };
   }
   if (format === "svg") {
