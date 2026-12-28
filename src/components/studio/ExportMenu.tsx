@@ -245,7 +245,7 @@ export function ExportMenu({
 
   return (
     <div className="relative">
-      {snapshot && <EngineeringDialog project={engineeringProject ?? undefined} step={snapshot} close={()=>setSnapshot(undefined)}/>}
+      {snapshot && <EngineeringDialog onDraft={text=>useWorkbenchStore.getState().setComposerPrefill(text)} project={engineeringProject ?? undefined} step={snapshot} close={()=>setSnapshot(undefined)}/>}
       <button
         type="button"
         data-testid="export-menu-btn"

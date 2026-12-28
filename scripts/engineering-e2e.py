@@ -19,7 +19,7 @@ def server():
     page = route / "page.tsx"
     try:
         page.write_text(
-            '"use client";\nimport {EngineeringDialog} from "@/components/studio/EngineeringDialog";\nimport {useState} from "react";\nexport default function Test(){\nconst [data,set]=useState<Uint8Array>();\nreturn data?<EngineeringDialog project="demo" step={data} close={()=>set(undefined)}/>:<input type="file" onChange={async e=>set(new Uint8Array(await e.target.files![0].arrayBuffer()))}/>;\n}\n'
+            '"use client";\nimport {EngineeringDialog} from "@/components/studio/EngineeringDialog";\nimport {useState} from "react";\nexport default function Test(){\nconst [data,set]=useState<Uint8Array>();\nreturn data?<EngineeringDialog project="demo" onDraft={text=>document.title=text} step={data} close={()=>set(undefined)}/>:<input type="file" onChange={async e=>set(new Uint8Array(await e.target.files![0].arrayBuffer()))}/>;\n}\n'
         )
         env = dict(os.environ, ENGINEERING_PYTHON=sys.executable)
         with subprocess.Popen(
@@ -82,10 +82,17 @@ with tempfile.TemporaryDirectory() as folder, server(), sync_playwright() as pw:
     p.get_by_text("Download results").wait_for()
     assert p.locator("select[name=printer]").input_value() == "a1-mini"
     assert p.get_by_label("X", exact=True).input_value() == "48"
+    if os.getenv("TEST_MESH"):
+        p.locator("input[name=autoMesh]").check()
+        p.locator("input[name=Mesh]").fill("0.5")
     p.get_by_label("X", exact=True).fill("96")
     p.get_by_text("Build and verify").click()
     p.get_by_text("Download results").wait_for(timeout=90000)
     assert "1.0000 MPa" in p.locator("body").inner_text()
+    if os.getenv("TEST_MESH"):
+        assert "Mesh target 0.5 → 2.339214" in p.locator("body").inner_text()
+        p.get_by_text("Review agent feedback").click()
+        assert "FEM peak: 1 MPa" in p.locator("details pre").inner_text()
     sel.select_option(index=2)
     p.get_by_text("Peak 0.50000", exact=False).wait_for()
     print("RESTORE PASS")
@@ -100,3 +107,10 @@ with tempfile.TemporaryDirectory() as folder, server(), sync_playwright() as pw:
         p.locator("section canvas").wait_for()
         assert "0.50000" in p.locator("section").inner_text()
         print("THERMAL PASS")
+    if os.getenv("TEST_MESH"):
+        p.locator("details:not([open]) summary").first.click() if not p.locator(
+            "details[open]"
+        ).count() else None
+        p.get_by_text("Append to chat draft").click()
+        assert "FEM peak:" in p.title()
+        print("FEEDBACK PASS")

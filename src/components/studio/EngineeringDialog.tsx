@@ -6,10 +6,11 @@ import { downloadBinaryFile } from "@/lib/kernel/exporters/export-step";
 
 import { appendRevision, listRevisions, readRevision, type Revision } from "./engineeringHistory";
 
+import { feedback, type MeshPlan } from "@/lib/ai/engineering-feedback";
 import { ThermalView, type Field } from "./ThermalView";
 
 type SliceReport = {ok:boolean;error?:string;plates:{file:string;ok:boolean;error?:string}[]};
-type Result = { thermal?:Field; cad?:Uint8Array;pdf?:Uint8Array;slice?:SliceReport;kit:Uint8Array; html: string; zip: Uint8Array; peak?: number; displacement?: number; count: number };
+type Result = { draft:string;warnings:string[];mesh?:MeshPlan; thermal?:Field; cad?:Uint8Array;pdf?:Uint8Array;slice?:SliceReport;kit:Uint8Array; html: string; zip: Uint8Array; peak?: number; displacement?: number; count: number };
 const faces = ["-x","+x","-y","+y","-z","+z"];
 function unpack(zip:Uint8Array, fem:boolean):Result {
   const files = unzipSync(zip);
@@ -17,11 +18,13 @@ function unpack(zip:Uint8Array, fem:boolean):Result {
   const thermal:Field|undefined=files["thermal.json"]?JSON.parse(strFromU8(files["thermal.json"])):undefined;
   const study = thermal ?? report.studies?.[0];
   if(fem && !study) throw new Error("Missing FEM results");
-  return {zip,thermal,cad:files["assembly.FCStd"],pdf:files["views.pdf"],
-    slice:files["slice-check.json"]?JSON.parse(strFromU8(files["slice-check.json"])):undefined,kit:files["kit.zip"],html:strFromU8(files["index.html"]),count:report.parts.length,peak:study?.peak,displacement:study?.displacement};
+  const mesh=files["mesh.json"]?JSON.parse(strFromU8(files["mesh.json"])):undefined;
+  const slice=files["slice-check.json"]?JSON.parse(strFromU8(files["slice-check.json"])):undefined;
+  return {zip,thermal,mesh,draft:feedback(report,study,slice,mesh),warnings:report.printWarnings??[],cad:files["assembly.FCStd"],pdf:files["views.pdf"],
+    slice,kit:files["kit.zip"],html:strFromU8(files["index.html"]),count:report.parts.length,peak:study?.peak,displacement:study?.displacement};
 }
 
-export function EngineeringDialog({step,close,project}:{step:Uint8Array;close:()=>void;project?:string}) {
+export function EngineeringDialog({step,close,project,onDraft}:{onDraft?:(text:string)=>void;step:Uint8Array;close:()=>void;project?:string}) {
   const [options,setOptions]=useState({freecad:false,slicer:false});
   const [printers,setPrinters]=useState<{id:string;name:string;bed:number[]}[]>([]);
   useEffect(()=>{
@@ -63,6 +66,7 @@ export function EngineeringDialog({step,close,project}:{step:Uint8Array;close:()
     if(data.has("freecad")) headers["X-FreeCAD"]="1";
     if(data.has("slice")) headers["X-Slice"]="1";
     if(data.get("printer")) headers["X-Printer"]=String(data.get("printer"));
+    if(fem && data.has("autoMesh")) headers["X-Auto-Mesh"]="1";
     if(fem && coupled) headers["X-Thermal"]="1";
     if(fem) headers["X-Study"] = JSON.stringify({
       key:"part"+String(n("Part")).padStart(3,"0"),fixed:data.get("Fixed"),loaded:data.get("Loaded"),
@@ -123,6 +127,7 @@ export function EngineeringDialog({step,close,project}:{step:Uint8Array;close:()
         {Object.entries({Part:1,X:48,Y:0,Z:0,E:2400,"ν":0,Mesh:5}).map(([k,v])=><label key={k}>{k}
           <input required className="block w-20 rounded border p-2" type="number" step={k==="Part"?1:"any"} min={k==="Part"?1:undefined} name={k} defaultValue={source?.row.inputs[k] ?? v}/></label>)}
         </div>
+        <label className="block"><input type="checkbox" name="autoMesh" defaultChecked={!!source?.row.inputs.autoMesh}/> Automatically adjust mesh size if the mesh fails preflight</label>
         <label className="block"><input type="checkbox" name="coupled" checked={coupled} onChange={e=>setCoupled(e.target.checked)}/> Steady heat + thermal expansion + pressure</label>
         {coupled && <div className="rounded-lg border p-3">
           <p>Fixed face is the heat sink. The loaded face receives heat, inward pressure and XYZ force together. Set unwanted forces to zero. Other faces exchange heat with ambient air.</p>
@@ -137,6 +142,13 @@ export function EngineeringDialog({step,close,project}:{step:Uint8Array;close:()
       </fieldset>
     </form>
     {error && <p role="alert" className="text-red-700">{error}</p>}
+    {(result || error) && <details className="my-3 rounded border p-3">
+      <summary className="cursor-pointer">Review agent feedback</summary>
+      <pre className="my-2 whitespace-pre-wrap text-xs">{result?.draft ?? error}</pre>
+      {onDraft && <button className="underline" onClick={()=>{onDraft(result?.draft ?? ("Diagnose the last local build failure. Keep design dimensions unchanged. "+error));close()}}>Append to chat draft</button>}
+    </details>}
+    {result?.mesh && <p role="status">Mesh target {result.mesh.requested} → {result.mesh.effective} mm · {result.mesh.attempts.length} preflight step(s). Check convergence before relying on peaks.</p>}
+    {result?.warnings.map((warning,i)=><p key={i} className="text-amber-800">{warning}</p>)}
     {result && <><div className="my-2 flex flex-wrap justify-between">
       <strong>Geometry verified · {result.count} part(s) {result.peak!=null && <> · Peak {result.peak.toPrecision(5)} MPa · Max displacement {result.displacement?.toPrecision(5)} mm</>}</strong>
       <button className="underline" onClick={()=>downloadBinaryFile(result.kit,"kit.zip","application/zip")}>Download kit</button>

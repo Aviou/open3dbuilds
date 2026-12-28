@@ -185,3 +185,32 @@ with settings, reaction, thermal balance, mesh coordinates, boundary
 triangles, nodal temperatures and displacements, and one stress per surface
 triangle. Overall extrema include interior elements. The offline CadQuery
 viewer and kit remain geometry-only for this mode.
+
+## Mesh correction and review drafts
+
+Enable automatic mesh adjustment in the FEM section or pass --auto-mesh
+alongside --study or --thermal for a STEP build. It is off by default.
+Preflight tests up to five target sizes within 0.2–100 mm. It increases
+spacing when the volume or element budget is exceeded, decreases spacing
+if volume error exceeds 4% or fewer than two elements are generated, and
+stops on repeated sizes. A successful preflight still has to pass the
+normal solver and verification checks. It does not change model geometry,
+material, force or boundary conditions. It does not demonstrate convergence.
+The browser shows requested and effective values. The full archive includes
+mesh.json with the attempt log. Restoring a revision retains the requested
+size and the automatic adjustment setting.
+
+Review agent feedback displays a draft for the current result. The workbench
+can append it to the existing chat composer. Sending the draft remains a
+separate action. Successful builds summarize up to 12 parts, interference,
+warning counts, solver and slicer results when available. Diagnostics use
+fixed messages for known failure classes. No solver log, STEP payload or
+original part label is needed. The draft includes measured dimensions,
+so review it before sending to a model provider. A restored snapshot may
+differ from the current workbench. Check the revision before making edits.
+
+    python scripts/mesh-test.py
+    TEST_MESH=1 python scripts/engineering-e2e.py
+    node --import ./tests/register-paths.mjs --test tests/feedback.test.ts
+
+The browser fixture tests the handoff callback, not an external LLM request.

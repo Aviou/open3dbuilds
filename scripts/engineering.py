@@ -29,12 +29,16 @@ def main():
         "--study", type=Path, help="JSON keyword arguments for d.stress including key"
     )
     p.add_argument("--thermal", type=Path)
+    p.add_argument("--auto-mesh", action="store_true")
     p.add_argument("--printer")
     p.add_argument("--freecad", action="store_true")
     p.add_argument("--slice-check", action="store_true")
     a = p.parse_args()
     dest = a.project.resolve()
     study = json.loads(a.study.read_text()) if a.study else None
+    thermal = json.loads(a.thermal.read_text()) if a.thermal else None
+    if a.auto_mesh and bool(study) == bool(thermal):
+        p.error("Auto mesh needs exactly one study")
     if study is not None and (not isinstance(study, dict) or "key" not in study):
         p.error("study requires a part key")
     if dest.exists():
@@ -55,6 +59,22 @@ def main():
             run("init", dest, "--from-file", src)
     else:
         run("init", dest, "--from-file", a.source.resolve())
+    if a.auto_mesh:
+        case = study or thermal
+        plan = json.loads(
+            subprocess.check_output(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts/mesh_adjust.py"),
+                    str(dest),
+                    case["key"],
+                    str(case["size"]),
+                ],
+                text=True,
+            )
+        )
+        case["size"] = plan["effective"]
+        (dest / "mesh.json").write_text(json.dumps(plan, allow_nan=False))
     if study is not None:
         with (dest / "design.py").open("a") as f:
             f.write(
@@ -67,7 +87,7 @@ def main():
     if a.thermal:
         from thermoelastic import write_result
 
-        write_result(dest, json.loads(a.thermal.read_text()))
+        write_result(dest, thermal)
     if a.freecad:
         subprocess.run(
             [

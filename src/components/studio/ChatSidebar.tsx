@@ -214,7 +214,7 @@ export function ChatSidebar() {
 
   useEffect(() => {
     if (composerPrefill) {
-      setInput(composerPrefill);
+      setInput(previous => previous.trim() ? previous + "\n\n" + composerPrefill : composerPrefill);
       setComposerPrefill(null);
       setMobileOpen(true);
     }

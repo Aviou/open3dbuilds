@@ -1,3 +1,4 @@
+import { buildFailure } from "@/lib/ai/engineering-feedback";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -112,6 +113,8 @@ export async function POST(req: Request) {
     if(freecad) args.push("--freecad");
     if(slice) args.push("--slice-check");
     if(printer) args.push("--printer",printer);
+    const autoMesh=!!study && req.headers.get("x-auto-mesh")==="1";
+    if(autoMesh) args.push("--auto-mesh");
     if (study) {
       const file = join(dir,"case.json");
       await writeFile(file,JSON.stringify(study));
@@ -122,6 +125,7 @@ export async function POST(req: Request) {
     if(freecad){
       for(const name of ["assembly.FCStd","views.pdf"]) optional[name]=await readFile(join(dest,name));
     }
+    if(autoMesh) optional["mesh.json"]=await readFile(join(dest,"mesh.json"));
     if(coupled) optional["thermal.json"]=await readFile(join(dest,"thermal.json"));
     if(slice) optional["slice-check.json"]=await readFile(join(dest,"slice-check.json"));
     const zip = zipSync({
@@ -133,7 +137,7 @@ export async function POST(req: Request) {
     return new Response(new Uint8Array(zip),{headers:{"Content-Type":"application/zip","Cache-Control":"no-store"}});
   } catch (e) {
     console.error("Engineering build",e);
-    return error("Build failed. Check solid geometry, part number, planar faces and mesh size. See local server log.",422);
+    return error(buildFailure(e instanceof Error?e.message:""),422);
   } finally {
     busy = false;
     if (dir) await rm(dir,{recursive:true,force:true});
