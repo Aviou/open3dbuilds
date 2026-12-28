@@ -3,20 +3,38 @@
 import os
 import tempfile
 from pathlib import Path
-import cadquery as cq
+import subprocess
+import sys
+from contextlib import contextmanager
 from playwright.sync_api import sync_playwright
 
 
 from browser_fixture import server
 
 COMPONENT = '"use client";\nimport {EngineeringDialog} from "@/components/studio/EngineeringDialog";\nimport {useState} from "react";\nexport default function Test(){\nconst [data,set]=useState<Uint8Array>();\nreturn data?<EngineeringDialog project="demo" onDraft={text=>document.title=text} step={data} close={()=>set(undefined)}/>:<input type="file" onChange={async e=>set(new Uint8Array(await e.target.files![0].arrayBuffer()))}/>;\n}\n'
+
+
+@contextmanager
+def beam():
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "model.step"
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                'import sys,cadquery as cq; cq.Workplane("XY").box(80,16,6).val().exportStep(sys.argv[1])',
+                str(path),
+            ],
+            check=True,
+        )
+        yield path
+
+
 with (
-    tempfile.TemporaryDirectory() as folder,
+    beam() as path,
     server(COMPONENT),
     sync_playwright() as pw,
 ):
-    path = Path(folder) / "model.step"
-    cq.Workplane("XY").box(80, 16, 6).val().exportStep(str(path))
     b = pw.chromium.launch(
         executable_path=os.getenv("CHROMIUM"),
         args=["--enable-unsafe-swiftshader"],
@@ -26,6 +44,11 @@ with (
     p.goto("http://127.0.0.1:3190/test-local", timeout=90000)
     p.locator("input").set_input_files(str(path))
     p.locator("select[name=printer]").select_option("a1-mini")
+    if os.getenv("TEST_PRINT"):
+        p.get_by_text("Print settings and bed comparison").click()
+        p.locator("input[name=walls]").fill("4")
+        p.locator("input[name=infill]").fill("32")
+        p.locator("input[name=compare]").check()
     p.get_by_label("Linear static FEM").check()
     if os.getenv("FREECAD_PYTHON"):
         p.locator("input[name=freecad]").check()
@@ -48,6 +71,11 @@ with (
     sel.select_option(index=1)
     p.get_by_text("Download results").wait_for()
     assert p.locator("select[name=printer]").input_value() == "a1-mini"
+    if os.getenv("TEST_PRINT"):
+        assert p.locator("input[name=walls]").input_value() == "4"
+        assert p.locator("input[name=infill]").input_value() == "32"
+        p.get_by_text("Bed fit ·", exact=False).wait_for()
+        print("PRINT OPTIONS PASS")
     assert p.get_by_label("X", exact=True).input_value() == "48"
     if os.getenv("TEST_MESH"):
         p.locator("input[name=autoMesh]").check()

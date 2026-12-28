@@ -31,6 +31,7 @@ def main():
     p.add_argument("--thermal", type=Path)
     p.add_argument("--auto-mesh", action="store_true")
     p.add_argument("--printer")
+    p.add_argument("--print-options", type=Path)
     p.add_argument("--freecad", action="store_true")
     p.add_argument("--slice-check", action="store_true")
     a = p.parse_args()
@@ -82,8 +83,23 @@ def main():
                 + repr(json.dumps(study, allow_nan=False))
                 + "))\n"
             )
-    run("build", dest, *(["--printer", a.printer] if a.printer else []))
-    run("verify", dest)
+    options = json.loads(a.print_options.read_text()) if a.print_options else {}
+    flags = ["--printer", a.printer] if a.printer else []
+    for field in ("walls", "infill", "layer", "nozzle", "reserve", "margin", "colors"):
+        if field in options:
+            flag = "--color-limit" if field == "colors" else "--" + field
+            flags.extend([flag, str(options[field])])
+    run("build", dest, *flags)
+    if options.get("compare"):
+        data = subprocess.check_output(
+            [sys.executable, str(ENGINE), "check-printers", str(dest), "--all"],
+            text=True,
+        )
+        (dest / "printer-fit.json").write_text(
+            json.dumps(json.loads(data), allow_nan=False)
+        )
+    else:
+        run("verify", dest)
     if a.thermal:
         from thermoelastic import write_result
 

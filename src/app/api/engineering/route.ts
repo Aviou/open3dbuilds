@@ -1,3 +1,4 @@
+import { printOptions } from "@/lib/print-options";
 import { buildFailure } from "@/lib/ai/engineering-feedback";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -106,6 +107,9 @@ export async function POST(req: Request) {
       if(folder)await rm(folder,{recursive:true,force:true});
     }
   }
+  let settings;
+  try { settings=printOptions(req.headers.get("x-print-options")||"{}"); }
+  catch(e){return error(e instanceof SyntaxError?"Invalid print settings":String(e),400)}
   const printer=req.headers.get("x-printer");
   if(printer && (!/^[a-z0-9-]+$/.test(printer) || !Object.hasOwn(await machines(),printer)))
     return error("Unknown printer",400);
@@ -148,6 +152,11 @@ export async function POST(req: Request) {
     if(freecad) args.push("--freecad");
     if(slice) args.push("--slice-check");
     if(printer) args.push("--printer",printer);
+    if(Object.keys(settings).length){
+      const file=join(dir,"print-options.json");
+      await writeFile(file,JSON.stringify(settings));
+      args.push("--print-options",file);
+    }
     const autoMesh=!!study && req.headers.get("x-auto-mesh")==="1";
     if(autoMesh) args.push("--auto-mesh");
     if (study) {
@@ -160,6 +169,7 @@ export async function POST(req: Request) {
     if(freecad){
       for(const name of ["assembly.FCStd","views.pdf"]) optional[name]=await readFile(join(dest,name));
     }
+    if(settings.compare) optional["printer-fit.json"]=await readFile(join(dest,"printer-fit.json"));
     if(autoMesh) optional["mesh.json"]=await readFile(join(dest,"mesh.json"));
     if(coupled) optional["thermal.json"]=await readFile(join(dest,"thermal.json"));
     if(slice) optional["slice-check.json"]=await readFile(join(dest,"slice-check.json"));

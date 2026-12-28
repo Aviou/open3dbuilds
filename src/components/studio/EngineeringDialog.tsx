@@ -6,11 +6,12 @@ import { downloadBinaryFile } from "@/lib/kernel/exporters/export-step";
 
 import { appendRevision, listRevisions, readRevision, type Revision } from "./engineeringHistory";
 
+import { printFields } from "@/lib/print-options";
 import { feedback, type MeshPlan } from "@/lib/ai/engineering-feedback";
 import { ThermalView, type Field } from "./ThermalView";
 
 type SliceReport = {ok:boolean;error?:string;plates:{file:string;ok:boolean;error?:string}[]};
-type Result = { draft:string;warnings:string[];mesh?:MeshPlan; thermal?:Field; cad?:Uint8Array;pdf?:Uint8Array;slice?:SliceReport;kit:Uint8Array; html: string; zip: Uint8Array; peak?: number; displacement?: number; count: number };
+type Result = { fit?:{fit:number;checked:number;results:{id:string;name:string;plates?:number;error?:string}[]}; draft:string;warnings:string[];mesh?:MeshPlan; thermal?:Field; cad?:Uint8Array;pdf?:Uint8Array;slice?:SliceReport;kit:Uint8Array; html: string; zip: Uint8Array; peak?: number; displacement?: number; count: number };
 const faces = ["-x","+x","-y","+y","-z","+z"];
 function unpack(zip:Uint8Array, fem:boolean):Result {
   const files = unzipSync(zip);
@@ -20,7 +21,8 @@ function unpack(zip:Uint8Array, fem:boolean):Result {
   if(fem && !study) throw new Error("Missing FEM results");
   const mesh=files["mesh.json"]?JSON.parse(strFromU8(files["mesh.json"])):undefined;
   const slice=files["slice-check.json"]?JSON.parse(strFromU8(files["slice-check.json"])):undefined;
-  return {zip,thermal,mesh,draft:feedback(report,study,slice,mesh),warnings:report.printWarnings??[],cad:files["assembly.FCStd"],pdf:files["views.pdf"],
+  const fit=files["printer-fit.json"]?JSON.parse(strFromU8(files["printer-fit.json"])):undefined;
+  return {zip,fit,thermal,mesh,draft:feedback(report,study,slice,mesh),warnings:report.printWarnings??[],cad:files["assembly.FCStd"],pdf:files["views.pdf"],
     slice,kit:files["kit.zip"],html:strFromU8(files["index.html"]),count:report.parts.length,peak:study?.peak,displacement:study?.displacement};
 }
 
@@ -63,6 +65,10 @@ export function EngineeringDialog({step,close,project,onDraft}:{onDraft?:(text:s
     const data = new FormData(form);
     const n = (k:string)=>Number(data.get(k));
     const headers: Record<string,string> = {"Content-Type":"application/step"};
+    const settings:Record<string,number|boolean>={};
+    for(const [key] of printFields) if(data.get(key)) settings[key]=n(key);
+    if(data.has("compare")) settings.compare=true;
+    headers["X-Print-Options"]=JSON.stringify(settings);
     if(data.has("freecad")) headers["X-FreeCAD"]="1";
     if(data.has("slice")) headers["X-Slice"]="1";
     if(data.get("printer")) headers["X-Printer"]=String(data.get("printer"));
@@ -116,6 +122,17 @@ export function EngineeringDialog({step,close,project,onDraft}:{onDraft?:(text:s
             {printers.map(p=><option key={p.id} value={p.id}>{p.name} · {p.bed.join(" × ")} mm</option>)}
           </select>
         </label>
+        <details className="rounded border p-2">
+          <summary className="cursor-pointer">Print settings and bed comparison</summary>
+          <div className="my-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {printFields.map(([key,label,min,max])=><label key={key}>{label}
+              <input className="block w-full rounded border p-2" placeholder="Default" name={key}
+                type="number" step={key==="walls"||key==="colors"?1:"any"} min={min} max={max}
+                defaultValue={source?.row.inputs[key]??""}/>
+            </label>)}
+          </div>
+          <label><input type="checkbox" name="compare" defaultChecked={!!source?.row.inputs.compare}/> Compare printer beds after verification</label>
+        </details>
         <div className="flex flex-wrap gap-4">
           <label><input type="checkbox" name="freecad" disabled={!options.freecad} defaultChecked={!!source?.row.inputs.freecad}/> FreeCAD + PDF {options.freecad?"":"(not configured)"}</label>
           <label><input type="checkbox" name="slice" disabled={!options.slicer} defaultChecked={!!source?.row.inputs.slice}/> Slicer check {options.slicer?"(select a printer)":"(not configured)"}</label>
@@ -157,6 +174,13 @@ export function EngineeringDialog({step,close,project,onDraft}:{onDraft?:(text:s
         {result.cad && <button className="underline" onClick={()=>downloadBinaryFile(result.cad!,"assembly.FCStd","application/octet-stream")}>FreeCAD document</button>}
         {result.pdf && <button className="underline" onClick={()=>downloadBinaryFile(result.pdf!,"views.pdf","application/pdf")}>PDF views</button>}
       </div>
+      {result.fit && <details className="my-2 rounded border p-2">
+        <summary className="cursor-pointer">Bed fit · {result.fit.fit} of {result.fit.checked} printers</summary>
+        <p>Geometry only, default nozzles, without custom keep-outs. Slicing is a separate check.</p>
+        <div className="max-h-52 overflow-auto">
+          {result.fit.results.map(r=><p key={r.id}>{r.name} · {r.plates!=null?r.plates+" plate(s)":r.error}</p>)}
+        </div>
+      </details>}
       {result.slice && <div role="status" className={result.slice.ok?"text-green-800":"text-red-700"}>
         Slicer check {result.slice.ok?"passed":"failed"} · {result.slice.error}
         {result.slice.plates.map((plate,i)=><p key={i}>{plate.file} · {plate.ok?"OK":plate.error || "Failed"}</p>)}

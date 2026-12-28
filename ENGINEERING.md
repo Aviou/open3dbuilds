@@ -261,3 +261,26 @@ the real import dialog, local engine and STEP reader.
 ## Geometry kernel decision
 
 [Interchange tests with vcad Rust/WASM](benchmarks/README.md) cover six solids. OpenCascade remains the default.
+
+## Print settings and bed comparison
+
+In Local build & FEM open Print settings and bed comparison. Leave values
+blank for backend defaults. Supported overrides include nozzle diameter,
+layer height, walls, infill, bed margin, brim reserve and the number of
+colors per plate (0 for unlimited). Verify nozzle support for the selected
+printer. The browser checks that an explicitly specified layer height is
+at most 80% of an explicitly specified nozzle diameter.
+
+Enable Compare printer beds to run the backend's check-printers --all after
+a successful build. This command verifies the export and tries the layout
+on each available profile with its default nozzle. It does not carry over
+custom exclusion zones. Inspect the plate counts and failures under Bed fit
+or in printer-fit.json in the full results ZIP. This is a geometric test,
+separate from slicer validation. Printer overrides do not change the
+isotropic material model used by FEM.
+
+For CLI builds use --print-options with a JSON file such as
+
+    {"nozzle":0.4,"layer":0.2,"walls":4,"infill":32,"margin":6,"reserve":1,"colors":1,"compare":true}
+
+Browser regression: TEST_PRINT=1 python scripts/engineering-e2e.py
