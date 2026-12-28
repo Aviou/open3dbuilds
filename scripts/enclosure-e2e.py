@@ -26,13 +26,16 @@ with server(fixture), sync_playwright() as pw:
     page.get_by_label("KiCad board").set_input_files(
         "tests/fixtures/enclosure.kicad_pcb"
     )
+    page.locator("input[name=head]").fill("6")
+    page.locator("input[name=autoFit]").check()
     page.get_by_text("Generate enclosure").click()
+    page.get_by_text("Adjusted headroom from 6 to 10 mm").wait_for(timeout=90000)
     page.get_by_text("Download enclosure ZIP").wait_for(timeout=90000)
     with page.expect_download() as downloaded:
         page.get_by_text("Download enclosure ZIP").click()
     with zipfile.ZipFile(downloaded.value.path()) as z:
         report = json.loads(z.read("enclosure.json"))
-        assert report["outer"] == [66, 46, 23.6]
+        assert report["outer"] == [66, 46, 19.6]
         assert report["board"]["holes"] == [[5, 35, 3.2], [55, 5, 3.2]]
         assert report["board"]["ports"][0]["center"] == 26
         assert {

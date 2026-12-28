@@ -1,3 +1,4 @@
+import { geometryEdits } from "@/lib/viewer-edits";
 import { printOptions } from "@/lib/print-options";
 import { buildFailure } from "@/lib/ai/engineering-feedback";
 import { spawn } from "node:child_process";
@@ -78,11 +79,11 @@ export async function POST(req: Request) {
     if(!process.env.KICAD_PYTHON?.startsWith("/")) return error("Configure KICAD_PYTHON on the local server.",403);
     let params;
     try{
-      const {wall,gap,lift,head,port}=JSON.parse(req.headers.get("x-enclosure")||"");
+      const {wall,gap,lift,head,port,autoFit}=JSON.parse(req.headers.get("x-enclosure")||"");
       if(![wall,gap,lift,head,port].every(Number.isFinite)||wall<1||wall>6||gap<.3||gap>5||
-        lift<2||lift>30||head<5||head>100||port<1||port>head-3)
+        lift<2||lift>30||head<5||head>100||port<1||port>97||(autoFit!==true && port+3>head))
         return error("Check dimensions. Allow at least 3 mm above the connector.",400);
-      params={wall,gap,lift,head,port};
+      params={wall,gap,lift,head,port,autoFit:autoFit===true};
     }catch{return error("Invalid enclosure parameters.",400)}
     busy=true;
     let folder;
@@ -110,6 +111,11 @@ export async function POST(req: Request) {
   let settings;
   try { settings=printOptions(req.headers.get("x-print-options")||"{}"); }
   catch(e){return error(e instanceof SyntaxError?"Invalid print settings":String(e),400)}
+  const edits=req.headers.get("x-geometry");
+  if(edits){
+    try { settings.geometry=geometryEdits(edits); }
+    catch {return error("Invalid geometry edits or sketch size limit exceeded.",400)}
+  }
   const printer=req.headers.get("x-printer");
   if(printer && settings.bed) return error("Choose a printer or custom bed dimensions.",400);
   if(printer && (!/^[a-z0-9-]+$/.test(printer) || !Object.hasOwn(await machines(),printer)))

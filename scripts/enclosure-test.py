@@ -44,3 +44,23 @@ with tempfile.TemporaryDirectory() as tmp:
         else:
             raise AssertionError("Insufficient clearance accepted")
     print("HOLES, PORT AND REJECTION PASS")
+
+    close_ports = [dict(side="right", center=y, width=6) for y in (16, 25)]
+    for model, params in [
+        (board, dict(options, head=6)),
+        (dict(board, ports=close_ports), options),
+    ]:
+        try:
+            build(model, params, folder)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Correction must be opt-in")
+    repaired = build(
+        dict(board, ports=close_ports), dict(options, autoFit=True, head=6), folder
+    )
+    assert repaired["options"]["head"] == 10 and repaired["slotCount"] == 1
+    assert [r["field"] for r in repaired["corrections"]] == ["head", "slot"]
+    assert not solid("tray").isInside((62, 20.5, 10))
+    assert solid("lid").isInside((62, 20.5, 16))
+    print("AUTOMATIC CLEARANCE CORRECTION PASS")

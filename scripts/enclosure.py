@@ -17,12 +17,18 @@ def build(board, options, out):
     wall, gap, lift, head, port = [
         options[k] for k in ("wall", "gap", "lift", "head", "port")
     ]
+    corrections = []
+    if options.get("autoFit") is True and 5 <= head < port + 3 <= 100:
+        corrections.append(dict(field="head", before=head, after=port + 3))
+        head = port + 3
+        options = {**options, "head": head}
     if not (
         1 <= wall <= 6
         and 0.3 <= gap <= 5
         and 2 <= lift <= 30
         and 5 <= head <= 100
-        and 1 <= port <= head - 3
+        and 1 <= port
+        and port + 3 <= head
     ):
         raise ValueError("Check clearance and port height")
     floor = wall
@@ -47,11 +53,30 @@ def build(board, options, out):
         )
     # Open slots permit vertical insertion of overhanging connectors.
     slots = []
-    for p in board["ports"]:
-        side = p["side"]
+    openings = []
+    for p in sorted(board["ports"], key=lambda item: (item["side"], item["center"])):
+        left = p["center"] - p["width"] / 2 - gap
+        right = p["center"] + p["width"] / 2 + gap
+        if openings and openings[-1][0] == p["side"] and left - openings[-1][2] < wall:
+            if options.get("autoFit") is not True:
+                raise ValueError(
+                    "Connector slots leave a thin wall. Review or merge openings."
+                )
+            side, start, end = openings[-1]
+            openings[-1] = (side, min(start, left), max(end, right))
+            corrections.append(
+                dict(
+                    field="slot",
+                    side=side,
+                    before=[[start, end], [left, right]],
+                    after=list(openings[-1][1:]),
+                )
+            )
+        else:
+            openings.append((p["side"], left, right))
+    for side, start, end in openings:
+        span = end - start
         vertical = side in ("left", "right")
-        span = p["width"] + 2 * gap
-        start = p["center"] - span / 2
         if start < wall or start + span > (h if vertical else w) - wall:
             raise ValueError("Connector slot too close to corner")
         edge = {
@@ -116,6 +141,8 @@ def build(board, options, out):
         raise ValueError("STEP round trip failed")
     return dict(
         board=board,
+        corrections=corrections,
+        slotCount=len(openings),
         options=options,
         outer=[W, H, top + wall],
         coordinateOrigin="PCB bounding box lower left, Y up",

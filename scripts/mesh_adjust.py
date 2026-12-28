@@ -62,17 +62,24 @@ def adjust(path, volume, requested, generate=tetrahedra):
 if __name__ == "__main__":
     import json
     from tempfile import TemporaryDirectory
+    from open3dbuilds.design import Design
+    from open3dbuilds.pipeline import saved_settings
     from open3dbuilds.imports import read_shapes
 
     project, key, size = sys.argv[1:]
     src = next((Path(project) / "inputs").glob("original.*"))
     if src.suffix.lower() not in (".step", ".stp"):
         sys.exit("Auto mesh requires STEP")
-    solids = read_shapes(src)
-    index = int(key.removeprefix("part")) - 1
-    if not 0 <= index < len(solids):
+    root = Path(project)
+    settings = saved_settings(root)
+    design = Design(root, settings)
+    scale = settings.get("params", {}).get("scale", 1.0)
+    for i, solid in enumerate(read_shapes(src, scale=scale), 1):
+        design.part(f"part{i:03d}", solid, material="PLA", density=1.24)
+    design.apply_sketches()
+    if key not in design.parts:
         sys.exit("Unknown study part")
-    shape = solids[index]
+    shape = design.parts[key].shape
     with TemporaryDirectory() as work:
         part = Path(work) / "solid.step"
         shape.exportStep(str(part))

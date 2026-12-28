@@ -60,6 +60,11 @@ def main():
             run("init", dest, "--from-file", src)
     else:
         run("init", dest, "--from-file", a.source.resolve())
+    options = json.loads(a.print_options.read_text()) if a.print_options else {}
+    if "geometry" in options:
+        (dest / "settings.json").write_text(
+            json.dumps(options["geometry"], allow_nan=False)
+        )
     if a.auto_mesh:
         case = study or thermal
         plan = json.loads(
@@ -83,7 +88,6 @@ def main():
                 + repr(json.dumps(study, allow_nan=False))
                 + "))\n"
             )
-    options = json.loads(a.print_options.read_text()) if a.print_options else {}
     # The upstream importer labels guessed PLA as "PLA (assumed)", which
     # cannot match a slicer preset. Only replace it on explicit selection.
     if "material" in options:

@@ -1,6 +1,9 @@
 """Run from the root of a clean checkout with CadQuery, Playwright and Chromium."""
 
 import os
+import json
+import math
+import zipfile
 import tempfile
 from pathlib import Path
 import subprocess
@@ -121,3 +124,51 @@ with (
         p.get_by_text("Append to chat draft").click()
         assert "FEM peak:" in p.title()
         print("FEEDBACK PASS")
+
+    if os.getenv("TEST_EDITS"):
+        if os.getenv("TEST_MESH"):
+            p.locator("input").set_input_files(str(path))
+            sel.locator("option").nth(1).wait_for(state="attached")
+        sel.select_option(index=1)
+        studio = p.frame_locator('iframe[title="CadQuery Studio"]')
+        with p.expect_download() as downloaded:
+            studio.get_by_text("Export change request", exact=True).first.click()
+        edits = json.loads(downloaded.value.path().read_bytes())
+        edits["changes"]["params"]["scale"] = 1.1
+        edits["changes"]["sketches"] = [
+            dict(
+                part="part001",
+                plane="XY",
+                op="cut",
+                kind="circle",
+                offset=-5,
+                depth=10,
+                points=[[0, 0], [2, 0]],
+            )
+        ]
+        edits["comments"] = [dict(part="part001", point=[0, 0, 0], text="Check bore")]
+
+        def load_edit(data):
+            p.get_by_label("Import Studio changes").set_input_files(
+                dict(
+                    name="changes.json",
+                    mimeType="application/json",
+                    buffer=json.dumps(data).encode(),
+                )
+            )
+
+        load_edit(dict(edits, base="stale"))
+        p.get_by_text("Open the matching", exact=False).wait_for()
+        load_edit(edits)
+        p.get_by_text("Check bore", exact=False).wait_for(timeout=5000)
+        assert p.locator("input[name=scale]").input_value() == "1.1"
+        p.locator("input[name=autoMesh]").check()
+        p.get_by_text("Build and verify").click()
+        with p.expect_download() as downloaded:
+            p.get_by_text("Download results").click(timeout=180000)
+        with zipfile.ZipFile(downloaded.value.path()) as archive:
+            part = json.loads(archive.read("report.json"))["parts"][0]
+            assert math.isclose(
+                part["volume"], (88 * 17.6 - 4 * math.pi) * 6.6, rel_tol=1e-5
+            ), part["volume"]
+        print("VIEWER EDIT PASS")

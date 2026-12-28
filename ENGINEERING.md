@@ -320,3 +320,40 @@ The print material applies to all imported printed parts. Approximate
 densities in g/cm³ are PLA 1.24, PETG 1.27, ABS 1.04 and ASA 1.07.
 Verify against your spool. FEM inputs are independent. If the matching
 preset is unavailable, the software reports a failed slice check.
+
+## Rebuilding from Studio
+
+Open a verified result, change the uniform scale or draw cuts and additions
+in its Studio frame, then use Export change request. Select the JSON under
+Import Studio changes in the same result. The browser checks the revision,
+version and source hash, loads form fields and shows the sketch list. These
+checks detect stale files, not malicious input. Only open trusted files.
+Review the printer, orientation, dimensions and boundary conditions before
+Build and verify. A successful build appends a new snapshot. Clear sketches
+removes the imported operations for the next build. Restoring an older
+snapshot recovers its edits. Notes stay local and are stored with a successful
+revision. They are not instructions executed by the server or chat model.
+
+Supported operations are uniform scale (0.01–100), circle, rectangle and
+polygon extrusions in XY, XZ and YZ, plus the exposed print controls.
+Sketch coordinates are absolute millimetres after scaling. Auto mesh evaluates
+the edited shape. The browser caps request files at 128 KiB and normalized
+geometry at 6000 characters and 16 sketches. Use the trusted local CLI for
+larger edits, custom design parameters or printers outside the dropdown.
+
+    TEST_EDITS=1 python scripts/engineering-e2e.py
+
+The test downloads a real change request, rejects a mismatched base,
+scales an 80 × 16 × 6 mm beam by 1.1 and cuts a 4 mm through-hole.
+It compares the rebuilt solid volume against the analytical difference.
+
+## Optional enclosure corrections
+
+Enable Increase headroom and merge slots when generating a KiCad enclosure
+to allow two corrections. Headroom increases to the requested connector
+height plus 3 mm if needed. Adjacent openings on a side become one slot if
+the web between them would be thinner than the specified wall. Review
+the before and after values in the dialog and enclosure.json. A merged slot
+exposes more of the PCB. Headroom can change overall height. Neither
+operation relocates mounting holes or bypasses corner and solid checks.
+With corrections off, conflicting dimensions stop generation.

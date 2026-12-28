@@ -1,4 +1,5 @@
 "use client";
+import { viewerEdits, type ViewerBase } from "@/lib/viewer-edits";
 import { useState, useRef, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { unzipSync, strFromU8 } from "fflate";
@@ -11,7 +12,7 @@ import { feedback, type MeshPlan } from "@/lib/ai/engineering-feedback";
 import { ThermalView, type Field } from "./ThermalView";
 
 type SliceReport = {ok:boolean;error?:string;plates:{file:string;ok:boolean;error?:string}[]};
-type Result = { fit?:{fit:number;checked:number;results:{id:string;name:string;plates?:number;error?:string}[]}; draft:string;warnings:string[];mesh?:MeshPlan; thermal?:Field; cad?:Uint8Array;pdf?:Uint8Array;slice?:SliceReport;kit:Uint8Array; html: string; zip: Uint8Array; peak?: number; displacement?: number; count: number };
+type Result = { base:ViewerBase; fit?:{fit:number;checked:number;results:{id:string;name:string;plates?:number;error?:string}[]}; draft:string;warnings:string[];mesh?:MeshPlan; thermal?:Field; cad?:Uint8Array;pdf?:Uint8Array;slice?:SliceReport;kit:Uint8Array; html: string; zip: Uint8Array; peak?: number; displacement?: number; count: number };
 const faces = ["-x","+x","-y","+y","-z","+z"];
 function unpack(zip:Uint8Array, fem:boolean):Result {
   const files = unzipSync(zip);
@@ -22,7 +23,7 @@ function unpack(zip:Uint8Array, fem:boolean):Result {
   const mesh=files["mesh.json"]?JSON.parse(strFromU8(files["mesh.json"])):undefined;
   const slice=files["slice-check.json"]?JSON.parse(strFromU8(files["slice-check.json"])):undefined;
   const fit=files["printer-fit.json"]?JSON.parse(strFromU8(files["printer-fit.json"])):undefined;
-  return {zip,fit,thermal,mesh,draft:feedback(report,study,slice,mesh),warnings:report.printWarnings??[],cad:files["assembly.FCStd"],pdf:files["views.pdf"],
+  return {base:report,zip,fit,thermal,mesh,draft:feedback(report,study,slice,mesh),warnings:report.printWarnings??[],cad:files["assembly.FCStd"],pdf:files["views.pdf"],
     slice,kit:files["kit.zip"],html:strFromU8(files["index.html"]),count:report.parts.length,peak:study?.peak,displacement:study?.displacement};
 }
 
@@ -46,11 +47,11 @@ export function EngineeringDialog({step,close,project,onDraft}:{onDraft?:(text:s
   async function restore(row?:Revision){
     setError("");setNotice("");setBusy(true);
     try {
-      if(!row){setSource(undefined);setFem(false);setCoupled(false);setResult(undefined);return}
+      if(!row){setSketches("[]");setNotes("");setSource(undefined);setFem(false);setCoupled(false);setResult(undefined);return}
       const saved=await readRevision(row.id);
       const hasStudy=!!row.inputs.Part;
       const decoded=unpack(saved.zip,hasStudy);
-      setSource({row,step:saved.step});setFem(hasStudy);setCoupled(!!decoded.thermal);setResult(decoded);
+      setSketches(row.inputs.sketches??"[]");setNotes(row.inputs.viewerNotes??"");setSource({row,step:saved.step});setFem(hasStudy);setCoupled(!!decoded.thermal);setResult(decoded);
     }catch{setError("Could not read this local revision.")}
     finally{setBusy(false)}
   }
@@ -61,6 +62,28 @@ export function EngineeringDialog({step,close,project,onDraft}:{onDraft?:(text:s
   const [fem,setFem] = useState(false);
   const abort = useRef<AbortController|null>(null);
   useEffect(()=>()=>abort.current?.abort(),[]);
+  const formRef=useRef<HTMLFormElement>(null);
+  const [sketches,setSketches]=useState("[]");
+  const [notes,setNotes]=useState("");
+  async function importEdits(file:File){
+    const form=formRef.current;
+    if(!result || !form) return;
+    try {
+      if(file.size>128*1024) throw Error("Change file exceeds 128 KiB.");
+      const edits=viewerEdits(await file.text(),result.base);
+      if(form!==formRef.current) return;
+      const printer=form.elements.namedItem("printer") as HTMLSelectElement;
+      if(!Array.from(printer.options).some(o=>o.value===edits.fields.printer))
+        throw Error("Printer unavailable. Choose a listed printer in Studio.");
+      for(const [name,value] of Object.entries(edits.fields))
+        (form.elements.namedItem(name) as HTMLInputElement).value=value;
+      for(const name of ["assembled","noEmbed"] as const)
+        (form.elements.namedItem(name) as HTMLInputElement).checked=edits[name];
+      setSketches(edits.fields.sketches);setNotes(edits.notes);
+      setError("");setResult(undefined);
+      setNotice("Viewer edits loaded. Review settings and rebuild to verify.");
+    } catch(e){setError(e instanceof Error?e.message:"Invalid change file")}
+  }
   async function submit(form: HTMLFormElement) {
     const data = new FormData(form);
     const n = (k:string)=>Number(data.get(k));
@@ -71,6 +94,8 @@ export function EngineeringDialog({step,close,project,onDraft}:{onDraft?:(text:s
     for(const [key] of layoutFields) if(data.get(key)) settings[key]=String(data.get(key)).trim();
     for(const key of ["compare","assembled","noEmbed"]) if(data.has(key)) settings[key]=true;
     headers["X-Print-Options"]=JSON.stringify(settings);
+    if(n("scale")!==1 || data.get("sketches")!=="[]")
+      headers["X-Geometry"]=JSON.stringify({scale:n("scale"),sketches:JSON.parse(String(data.get("sketches")))});
     if(data.has("freecad")) headers["X-FreeCAD"]="1";
     if(data.has("slice")) headers["X-Slice"]="1";
     if(data.get("printer")) headers["X-Printer"]=String(data.get("printer"));
@@ -116,8 +141,24 @@ export function EngineeringDialog({step,close,project,onDraft}:{onDraft?:(text:s
     </label>
     {source && <p>Restored engineering snapshot only. Rebuilding saves a new revision and leaves the workbench unchanged.</p>}
     {notice && <p role="status">{notice}</p>}
-    <form key={source?.row.id ?? "live"} onSubmit={e=>{e.preventDefault();void submit(e.currentTarget)}} onChange={()=>{setResult(undefined);setError("")}}>
+    {result && <label className="block">Import Studio changes
+      <input type="file" accept=".json" disabled={busy} onChange={e=>{
+        const file=e.target.files?.[0];e.target.value="";if(file) void importEdits(file);
+      }}/>
+    </label>}
+    {notes && <pre className="whitespace-pre-wrap">Local viewer notes{"\n"}{notes}</pre>}
+    <form ref={formRef} key={source?.row.id ?? "live"} onSubmit={e=>{e.preventDefault();void submit(e.currentTarget)}} onChange={()=>{setResult(undefined);setError("")}}>
       <fieldset disabled={busy} className="my-3 space-y-3">
+        <label className="block">Uniform scale
+          <input className="ml-2 rounded border p-2" name="scale" type="number" step="any" min=".01" max="100" required defaultValue={source?.row.inputs.scale??1}/>
+        </label>
+        <input type="hidden" name="sketches" value={sketches}/>
+        {sketches!=="[]" && <details>
+          <summary>{JSON.parse(sketches).length} sketch edits in model coordinates (mm)</summary>
+          <pre className="whitespace-pre-wrap">{sketches}</pre>
+          <button type="button" className="underline" onClick={()=>{setSketches("[]");setResult(undefined)}}>Clear sketches</button>
+        </details>}
+        <input type="hidden" name="viewerNotes" value={notes}/>
         <label className="block">Printer
           <select key={printers.length} className="ml-2 rounded border p-2" name="printer" defaultValue={source?.row.inputs.printer ?? ""}>
             <option value="">Engine default</option>

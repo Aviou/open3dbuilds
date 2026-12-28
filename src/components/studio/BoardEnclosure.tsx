@@ -1,7 +1,7 @@
 "use client";
 import {useEffect,useRef,useState} from "react";
 
-type Report = {outer:number[];board:{width:number;height:number;thickness:number;holes:number[][];ports:{ref:string;side:string;width:number}[];review:string[]}};
+type Report = {slotCount:number;corrections:{field:string;side?:string;before:unknown;after:unknown}[];outer:number[];board:{width:number;height:number;thickness:number;holes:number[][];ports:{ref:string;side:string;width:number}[];review:string[]}};
 type Output = {report:Report;archive:Uint8Array;model:File;bodies:File[]};
 const fields = [
   ["wall","Wall",2,1,6],["gap","Side gap",1,.3,5],["lift","Stand-off",4,2,30],
@@ -21,7 +21,7 @@ export function BoardEnclosure({openModel}:{openModel:(file:File,bodies:File[])=
     controller.current=new AbortController();
     try{
       const response=await fetch("/api/engineering",{method:"POST",
-        headers:{"Content-Type":"application/x-kicad-pcb","X-Enclosure":JSON.stringify(options)},
+        headers:{"Content-Type":"application/x-kicad-pcb","X-Enclosure":JSON.stringify({...options,autoFit:data.has("autoFit")})},
         body:data.get("board") as File,signal:controller.current.signal});
       if(!response.ok)throw new Error((await response.json()).message);
       const archive=new Uint8Array(await response.arrayBuffer());
@@ -45,13 +45,17 @@ export function BoardEnclosure({openModel}:{openModel:(file:File,bodies:File[])=
             <input className="mt-1 block w-full rounded border p-1" name={name} type="number" step="any" min={min} max={max} required defaultValue={v}/>
           </label>)}
         </div>
+        <label className="my-2 block"><input type="checkbox" name="autoFit"/> Increase headroom and merge slots when the remaining web is thinner than the wall</label>
         <button className="rounded bg-black px-3 py-2 text-white">{busy?"Checking geometry…":"Generate enclosure"}</button>
       </fieldset>
     </form>
     {problem && <p role="alert" className="mt-2 text-red-700">{problem}</p>}
     {output && b && <div className="mt-3 space-y-2">
-      <p>PCB {b.width} × {b.height} × {b.thickness} mm · {b.holes.length} mounts · {b.ports.length} slots</p>
+      <p>PCB {b.width} × {b.height} × {b.thickness} mm · {b.holes.length} mounts · {output.report.slotCount} slots</p>
       <p>Enclosure {output.report.outer.map(n=>+n.toFixed(3)).join(" × ")} mm</p>
+      {output.report.corrections.map((c,i)=><p key={i} className="text-amber-800">
+        Adjusted {c.field==="head"?"headroom":c.side+" slot intervals"} from {JSON.stringify(c.before)} to {JSON.stringify(c.after)} mm
+      </p>)}
       {b.ports.map((p,i)=><p key={i}>{p.ref} · {p.side} · courtyard {p.width.toFixed(2)} mm</p>)}
       <p className="text-amber-800">Check component heights, cable access, hardware and lid fit. No component models loaded. {b.review.join(". ")}</p>
       <button type="button" className="mr-3 underline" onClick={async()=>{
