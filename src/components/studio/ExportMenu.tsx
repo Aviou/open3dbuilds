@@ -16,6 +16,7 @@ import {
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import { buildBinaryStl, buildShopStlZip } from "@/lib/kernel/exporters/export-stl";
 import { buildMultiSlicer3mf } from "@/lib/kernel/exporters/export-3mf";
+import { zipSync } from "fflate";
 import { buildStepAp242, downloadBinaryFile } from "@/lib/kernel/exporters/export-step";
 import { verifyBinaryStl, verifyMultiSlicer3mf, verifyStepBytes } from "@/lib/kernel/exporters/verify-export";
 import { getCadKernelSupervisor } from "@/lib/kernel/supervisor";
@@ -135,7 +136,7 @@ export function ExportMenu({
     }
   };
 
-  const handleExport = (fmt: "3mf" | "stl" | "shop_zip" | "step") => {
+  const handleExport = (fmt: "3mf" | "stl" | "shop_zip" | "step", engineering = false) => {
     setOpen(false);
     if (useWorkbenchStore.getState().hasUnsavedDraft) {
       useWorkbenchStore.getState().commitUnsavedDraft("Auto-saved before export");
@@ -185,6 +186,13 @@ export function ExportMenu({
         downloadBinaryFile(bytes, `${slug}-for-shop.zip`, "application/zip");
         showToast(`Exported ${slug}-for-shop.zip (deduplicated flattened STLs + notes)`);
       } else if (fmt === "step") {
+        const saveStep = (data: Uint8Array) => {
+          if (engineering) {
+            downloadBinaryFile(zipSync({ "model.step": data }), `${slug}-engineering.zip`, "application/zip");
+          } else {
+            downloadBinaryFile(data, `${slug}.step`, "application/step");
+          }
+        };
         // For AI-authored parametric specs, attempt true analytic OpenCASCADE B-Rep STEP first
         // (exact CYLINDRICAL_SURFACE / CONICAL_SURFACE / PLANE solids), falling back cleanly to
         // watertight shared-edge faceted AP242 STEP for mesh-only or procedural assemblies.
@@ -195,7 +203,7 @@ export function ExportMenu({
             .then((res) => {
               if (res.ok && res.bytes && res.bytes.byteLength > 0) {
                 const check = verifyStepBytes(res.bytes);
-                downloadBinaryFile(res.bytes, `${slug}.step`, "application/step");
+                saveStep(res.bytes);
                 const warnNote = res.warnings?.length ? ` · ⚠︎ ${res.warnings[0]}` : "";
                 showToast(
                   check.ok
@@ -205,7 +213,7 @@ export function ExportMenu({
               } else {
                 const bytes = buildStepAp242(projectTitle, parts, exportInstances);
                 const check = verifyStepBytes(bytes);
-                downloadBinaryFile(bytes, `${slug}.step`, "application/step");
+                saveStep(bytes);
                 showToast(
                   check.ok
                     ? `Exported ${slug}.step (AP242 watertight solid · ${(bytes.byteLength / 1024).toFixed(0)} KB · ${check.solidCount} solid${check.solidCount === 1 ? "" : "s"} verified)`
@@ -217,7 +225,7 @@ export function ExportMenu({
         }
         const bytes = buildStepAp242(projectTitle, parts, exportInstances);
         const check = verifyStepBytes(bytes);
-        downloadBinaryFile(bytes, `${slug}.step`, "application/step");
+        saveStep(bytes);
         showToast(
           check.ok
             ? `Exported ${slug}.step (AP242 faceted solid · ${(bytes.byteLength / 1024).toFixed(0)} KB · ${check.solidCount} solid${check.solidCount === 1 ? "" : "s"} verified)`
@@ -309,6 +317,11 @@ export function ExportMenu({
               </div>
             </button>
             <div className="my-1 border-t border-black/8" />
+            <button type="button" onClick={() => handleExport("step", true)}
+              className="w-full rounded-lg px-2.5 py-2 text-left text-[13px] hover:bg-black/5">
+              Engineering ZIP · CadQuery
+              <span className="block text-[11px] text-black/60">Local build, FEM and verification via scripts/engineering.py</span>
+            </button>
             <button
               type="button"
               data-testid="export-template-svg"

@@ -1,0 +1,19 @@
+"""Open a STEP export in a new FreeCAD document for manual review."""
+import FreeCAD as App
+import FreeCADGui as Gui
+import Import
+from PySide import QtGui
+
+path = QtGui.QFileDialog.getOpenFileName(None, "Review STEP", "", "STEP (*.step *.stp *.STEP *.STP)")
+if isinstance(path, tuple):
+    path = path[0]
+if path:
+    doc = App.newDocument("EngineeringReview")
+    Import.insert(str(path), doc.Name)
+    doc.recompute()
+    shapes = [o.Shape for o in doc.Objects if hasattr(o, "Shape") and not o.Shape.isNull()]
+    if not shapes or any(not s.isValid() for s in shapes):
+        raise ValueError("STEP contains invalid or missing geometry")
+    Gui.activeDocument().activeView().viewAxonometric()
+    Gui.activeDocument().activeView().fitAll()
+    App.Console.PrintMessage("Valid shapes: %d. Save as FCStd to retain this document.\n" % len(shapes))

@@ -1,3 +1,5 @@
+> **Fork** · [Local CadQuery builds, FEM, verification and FreeCAD review](ENGINEERING.md)
+
 <div align="center"><a name="readme-top"></a>
 
 <a href="https://open3dbuilds.com">

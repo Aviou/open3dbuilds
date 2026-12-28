@@ -1,0 +1,3 @@
+[submodule "vendor/cadquery"]
+	path = vendor/cadquery
+	url = https://github.com/limin112/Open3DBuilds.git
