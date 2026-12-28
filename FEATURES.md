@@ -9,9 +9,9 @@ Access to a backend command alone does not imply browser parity.
 | Workflow | Entry point | Evidence and scope |
 | --- | --- | --- |
 | Prompt, images, local and hosted models | A workbench, [model router](src/lib/ai/model-router.ts) | Existing provider and editor workflow. No external model needed in the tests below. |
-| Live iteration, snapshots, notes | A [agent bridge](packages/agent-skill), B [canvas](vendor/cadquery/skills/open3dbuilds/references/canvas.md) | Separate sessions. B warm, try, step and replay run locally. A workbench annotations do not automatically become B notes. |
+| Live iteration, replay, notes | Import → Local agent canvas, [agent bridge](packages/agent-skill) | [Browser test](scripts/live-e2e.py) opens B in a separate tab, exchanges a note and reply, downloads replay and imports the latest STEP. Configure a trusted disk project first. |
 | STEP handoff | Export → Engineering ZIP or Local build & FEM | [CLI integration](scripts/engineering-test.py), [browser](scripts/engineering-e2e.py). Geometry only, no parametric tree. |
-| Other B inputs | CLI engine init and inspect | STEP, STL, OBJ, 3MF, SVG and DXF via [input guide](vendor/cadquery/skills/open3dbuilds/references/inputs.md). Browser bridge accepts STEP or a separate KiCad board. |
+| Other B inputs | CLI engine init and inspect | STEP, STL, OBJ, 3MF, SVG and DXF via [input guide](vendor/cadquery/skills/open3dbuilds/references/inputs.md). [Workbench import](src/lib/importers/index.ts) reads all six formats. Local engineering builds use STEP. KiCad has a separate board route. |
 | Versioning and restore | Engineering history, CLI history and restore | Browser test reloads the origin, branches from saved inputs and restores the original result. Disk projects retain editable source. Browser revisions are independent from disk versions. |
 | Validation and archive | Build and verify, CLI verify | Reopen exports, inspect warnings and overlap report. Download ZIP with offline studio and kit. No manufacturing approval. |
 | Measurements, sections, sketches, instructions | Embedded B Studio | TEST_EDITS verifies revision matching and rebuilt volume from a Studio change file. For disk projects use [build --changes](vendor/cadquery/skills/open3dbuilds/references/versions.md). |

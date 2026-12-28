@@ -49,3 +49,21 @@ if (fs.existsSync(dreiHtmlPath)) {
     console.warn("[copy-wasm] Skipped drei Html.js guard (webpack loader still active):", err.message);
   }
 }
+
+// Replicad 0.19.1 registers both a raw XSControl_WorkSession and its owning
+// Handle for finalization. Let the default STEPCAF writer own its session.
+// Keep the original initialization of units and all export metadata flags.
+const replicad = path.join(root, "node_modules", "replicad");
+if (JSON.parse(fs.readFileSync(path.join(replicad, "package.json"), "utf8")).version === "0.19.1") {
+  for (const file of ["replicad.js", "replicad.cjs", "replicad.umd.cjs"]) {
+    const target = path.join(replicad, "dist", file);
+    const source = fs.readFileSync(target, "utf8");
+    const replacement = "const writer = r(new oc.STEPCAFControl_Writer_1()); // writer owns the session";
+    if (source.includes(replacement)) continue;
+    const original = /const session = r\(new oc\.XSControl_WorkSession\(\)\);\s+const writer = r\(\s+new oc\.STEPCAFControl_Writer_2\(\s+r\(new oc\.Handle_XSControl_WorkSession_2\(session\)\),\s+false\s+\)\s+\);/;
+    if (!original.test(source)) throw Error("Unexpected Replicad STEP exporter in " + file);
+    const temp = target + "." + process.pid;
+    fs.writeFileSync(temp, source.replace(original, replacement), {flag:"wx"});
+    fs.renameSync(temp, target);
+  }
+}

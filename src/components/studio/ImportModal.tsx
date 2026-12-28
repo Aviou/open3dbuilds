@@ -11,6 +11,7 @@
 // design — subject to the same verified-API-key gate as everything else.
 
 import { BoardEnclosure } from "./BoardEnclosure";
+import { LiveProject } from "./LiveProject";
 import React, { useEffect, useRef, useState } from "react";
 import { AlertCircle, FileUp, Loader2, Ruler, UploadCloud, X } from "lucide-react";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
@@ -125,6 +126,7 @@ export function ImportModal() {
         </div>
 
         <div className="max-h-[78vh] overflow-y-auto px-5 py-4">
+          <LiveProject openModel={handleFile} draft={text=>{useWorkbenchStore.getState().setComposerPrefill(text);setOpen(false)}}/>
           <BoardEnclosure openModel={handleFile}/>
           <input
             ref={inputRef}

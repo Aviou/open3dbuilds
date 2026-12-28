@@ -357,3 +357,53 @@ the before and after values in the dialog and enclosure.json. A merged slot
 exposes more of the PCB. Headroom can change overall height. Neither
 operation relocates mounting holes or bypasses corner and solid checks.
 With corrections off, conflicting dimensions stop generation.
+
+## Local agent canvas
+
+Use a separate, trusted project directory on the same host as the editor.
+This is opt-in. The editor cannot choose a directory or run a design via
+the live review endpoint. From the repository root in an activated venv:
+
+    CAD=vendor/cadquery/skills/open3dbuilds/scripts
+    export ENGINEERING_PYTHON="$PWD/.venv/bin/python"
+    export OPEN3DBUILDS_PYTHON="$ENGINEERING_PYTHON"
+    export ENGINEERING_LIVE_PROJECT="$HOME/cad/demo"
+    python "$CAD/cli.py" init "$ENGINEERING_LIVE_PROJECT" --from-file /path/to/part.step
+    python "$CAD/cli.py" open "$ENGINEERING_LIVE_PROJECT" --no-browser
+    python "$CAD/cli.py" build "$ENGINEERING_LIVE_PROJECT"
+    pnpm exec next dev -H 127.0.0.1
+
+Skip init for an existing project. Keep the local canvas URL private.
+Open Import → Local agent canvas → Refresh session. Open live canvas
+launches the native session in a separate tab because its security policy
+blocks embedding. Use the canvas to adjust parameters, publish, inspect
+the timeline and exchange notes with a local agent. Use Refresh session
+to see the latest 20 notes and replies without marking them read. Append
+a note to the workbench chat draft only after reviewing its contents.
+The agent can use the upstream notes and reply commands. The session
+does not automatically send anything to an LLM.
+
+Download replay saves an offline HTML snapshot including model data and
+notes. Import assembly reads the latest published assembly.step into the
+existing STEP reader. The version must still match when importing.
+The assembly is a geometry snapshot without editable project history.
+Review accepts logs up to 64 MiB, replays up to 32 MiB and STEP up to
+16 MiB. Close the local session when done:
+
+    python "$CAD/cli.py" close "$ENGINEERING_LIVE_PROJECT"
+
+Run the independent integration test with Playwright and Chromium:
+
+    python scripts/live-e2e.py
+
+## STEP writer lifetime
+
+For Replicad 0.19.1 the existing install/build preparation replaces the
+explicit work session in the assembly exporter with the default writer's
+owned session. This avoids finalizing both the raw session and its owning
+handle. Files are replaced by rename to preserve the package store.
+Recheck this workaround when upgrading Replicad.
+
+    node scripts/copy-wasm.mjs
+    node --expose-gc scripts/step-lifetime.mjs
+    pnpm test

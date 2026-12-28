@@ -6,15 +6,8 @@ import zipfile
 from playwright.sync_api import sync_playwright
 from browser_fixture import server
 
-fixture = """'use client';
-import {useEffect} from 'react';
-import {useWorkbenchStore} from '@/stores/useWorkbenchStore';
-import ImportModal from '@/components/studio/ImportModal';
-export default function Test(){
-  const model=useWorkbenchStore(s=>s.importedModel);
-  useEffect(()=>useWorkbenchStore.getState().setImportModalOpen(true),[]);
-  return <><ImportModal/><output>{model?.parts.length}</output></>;
-}"""
+from import_fixture import fixture
+
 with server(fixture), sync_playwright() as pw:
     browser = pw.chromium.launch(
         executable_path=os.getenv("CHROMIUM"), args=["--enable-unsafe-swiftshader"]
