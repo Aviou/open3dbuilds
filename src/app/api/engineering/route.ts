@@ -33,6 +33,18 @@ function run(python: string, args: string[], signal: AbortSignal) {
   });
 }
 
+async function machines(): Promise<Record<string,{name:string;bed:number[]}>> {
+  const file = join(process.cwd(),"vendor/cadquery/skills/open3dbuilds/assets/printers.json");
+  return JSON.parse(await readFile(file,"utf8")).machines;
+}
+
+export async function GET() {
+  if (!process.env.ENGINEERING_PYTHON) return Response.json([]);
+  try {
+    return Response.json(Object.entries(await machines()).map(([id,{name,bed}])=>({id,name,bed})));
+  } catch { return Response.json([]); }
+}
+
 export async function POST(req: Request) {
   const host = req.headers.get("host") || "";
   const python = process.env.ENGINEERING_PYTHON;
@@ -43,6 +55,9 @@ export async function POST(req: Request) {
   const size = Number(req.headers.get("content-length"));
   if (!Number.isInteger(size) || size < 1 || size > limit || !req.body) return error("STEP must be 1 byte to 16 MiB",413);
   if (busy) return error("Another build is running",409);
+  const printer=req.headers.get("x-printer");
+  if(printer && (!/^[a-z0-9-]+$/.test(printer) || !Object.hasOwn(await machines(),printer)))
+    return error("Unknown printer",400);
   let study;
   const raw = req.headers.get("x-study");
   if (raw) {
@@ -65,6 +80,7 @@ export async function POST(req: Request) {
     const src = join(dir,"model.step"), dest = join(dir,"project");
     await writeFile(src, bytes);
     const args = [src,dest];
+    if(printer) args.push("--printer",printer);
     if (study) {
       const file = join(dir,"case.json");
       await writeFile(file,JSON.stringify(study));

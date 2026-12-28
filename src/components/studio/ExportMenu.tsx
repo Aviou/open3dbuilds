@@ -41,6 +41,7 @@ export function ExportMenu({
   /** Incrementing this from a parent (e.g. Share) opens this dropdown. */
   openSignal?: number;
 }) {
+  const engineeringProject = useWorkbenchStore(s=>s.activeProjectId);
   const [snapshot, setSnapshot] = useState<Uint8Array>();
   const [open, setOpen] = useState(false);
 
@@ -189,7 +190,9 @@ export function ExportMenu({
         showToast(`Exported ${slug}-for-shop.zip (deduplicated flattened STLs + notes)`);
       } else if (fmt === "step") {
         const saveStep = (data: Uint8Array) => {
-          if (engineering === "local") { setSnapshot(data); return; }
+          if (engineering === "local") { const state = useWorkbenchStore.getState();
+            if (!state.activeProjectId) void state.saveCurrentProjectToDb().catch(()=>showToast("Project save failed"));
+            setSnapshot(data); return; }
           if (engineering) {
             downloadBinaryFile(zipSync({ "model.step": data }), `${slug}-engineering.zip`, "application/zip");
           } else {
@@ -242,7 +245,7 @@ export function ExportMenu({
 
   return (
     <div className="relative">
-      {snapshot && <EngineeringDialog step={snapshot} close={()=>setSnapshot(undefined)}/>}
+      {snapshot && <EngineeringDialog project={engineeringProject ?? undefined} step={snapshot} close={()=>setSnapshot(undefined)}/>}
       <button
         type="button"
         data-testid="export-menu-btn"

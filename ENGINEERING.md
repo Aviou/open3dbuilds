@@ -70,7 +70,7 @@ Start with a build without FEM to check the imported part order. For a study
 select the 1-based solid index, extremal planar faces, force components,
 Young's modulus, Poisson ratio and mesh size. The example defaults describe
 the axial reference case only. Review the warnings in the report. The output
-archive includes the offline studio, report.json and kit.zip. Save it before
+archive includes the offline studio, report.json and kit.zip. Download a backup before
 closing the dialog. Each run uses a temporary v001 project. Changes to the
 workbench require a new snapshot.
 
@@ -78,4 +78,37 @@ This optional route is off by default. Never expose it via a proxy or public
 listener. Host and origin checks do not authenticate local clients. Native CAD
 processing is not sandboxed. Only submit trusted STEP models. One job per
 process, 16 MiB STEP limit and 180 second subprocess timeout. Use the CLI for
-persistent history, slicer checks and larger models.
+disk-based history, slicer checks and larger models.
+
+## Engineering revision history
+
+Successful builds are saved in IndexedDB by workbench project ID on the
+current browser origin. Each record contains the original STEP, settings and
+verified output ZIP. Choose a previous revision under Engineering history to
+load its geometry, settings and results. Build again to append a revision
+with the selected parent. Select Current workbench STEP to return to the
+snapshot taken when the dialog opened. These are engineering snapshots,
+not editable feature trees. The workbench is never overwritten by restore.
+Storage is browser-local, subject to quota and eviction. Download important
+results. Removing a workbench project does not clear the separate engineering
+database. Clearing site data removes all browser-local projects and builds.
+
+Choose a printer from the pinned backend catalog before building. The profile
+controls build volume and plate preparation. This does not run a slicer.
+The kit download includes the generated plates, source and manufacturing
+files. The full archive also contains the offline viewer and report.
+
+### Browser regression
+
+In a clean checkout after the Linux setup, stop other Next.js processes for
+this checkout. Use a disposable checkout if running multiple tests in parallel.
+The test temporarily creates src/app/test-local and uses loopback port 3190.
+
+    uv pip install playwright
+    python -m playwright install chromium
+    python scripts/engineering-e2e.py
+
+Set CHROMIUM to use an existing compatible executable. The fixture mounts
+the actual dialog with a known STEP solid. It checks a printer-specific
+FEM build, embedded viewer, reload, restore, force change and recovery of
+the earlier result. It bypasses the workbench STEP exporter.
