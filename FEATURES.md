@@ -16,7 +16,7 @@ Access to a backend command alone does not imply browser parity.
 | Validation and archive | Build and verify, CLI verify | Reopen exports, inspect warnings and overlap report. Download ZIP with offline studio and kit. No manufacturing approval. |
 | Measurements, sections, sketches, instructions | Embedded B Studio | TEST_EDITS verifies revision matching and rebuilt volume from a Studio change file. For disk projects use [build --changes](vendor/cadquery/skills/open3dbuilds/references/versions.md). |
 | Kinematics and assembly | A simulation, B [motion scenarios](vendor/cadquery/skills/open3dbuilds/references/motion.md) | B paths and spin trials require authored design.py scenarios. Static STEP contains no joint definitions. |
-| Printer selection and plate layout | Print settings and bed comparison | [Input validation](tests/print-options.test.ts), TEST_PRINT. Custom beds, exclusion zones, part selection, color, margins, hints, nozzle, infill, walls and layers. CLI import-printers extends the local list. |
+| Printer selection and plate layout | Print settings and bed comparison | [Input validation](tests/print-options.test.ts), TEST_PRINT. Custom beds, exclusion zones, part selection, color, margins, hints, nozzle, infill, walls and layers. Local catalogs from import-printers and family profiles appear in the dropdown. TEST_CATALOG covers both. |
 | Software slicing | Slicer check | TEST_SLICE with OrcaSlicer and A1 mini. [Failure test](scripts/engineering-test.py) for missing profiles. Bambu Studio and other machines require separate verification. |
 | CAD documents and drawings | FreeCAD + PDF | [FreeCAD exporter](scripts/freecad_review.py) validates reopened FCStd. Browser downloads document and orthographic sheets. Static solids, no reconstructed constraints. |
 | Mechanical analysis | Linear static FEM | [Axial reference](scripts/engineering-test.py), browser load change from 48 to 96 N. Isotropic linear elasticity on a single solid. |
@@ -32,10 +32,12 @@ Use the Python environment, FreeCAD and slicer paths described in
 [ENGINEERING.md](ENGINEERING.md), plus Playwright with Chromium installed.
 Run sequentially in a clean checkout with no other Next process.
 
-    TEST_SLICE=1 TEST_PRINT=1 TEST_MESH=1 TEST_THERMAL=1 python scripts/engineering-e2e.py
+    TEST_CATALOG=1 TEST_EDITS=1 TEST_SLICE=1 TEST_PRINT=1 TEST_MESH=1 TEST_THERMAL=1 python scripts/engineering-e2e.py
     python scripts/enclosure-e2e.py
+    python scripts/live-e2e.py
 
-The combined run at c49eb90 passed the slicer, stored print settings, load
-change, restore, thermal surface and feedback checks with FreeCAD enabled.
+The combined test covers the local catalog, slicing, stored print settings,
+load change, restore, thermal surface, feedback and a sketch rebuild.
+Set FREECAD_PYTHON and FREECAD_LIB to check FCStd and PDF downloads.
 The fixture mounts the real engineering dialog and route on a temporary
 loopback page. It does not exercise a live LLM account or physical printer.

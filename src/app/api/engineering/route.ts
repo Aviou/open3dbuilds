@@ -1,7 +1,8 @@
 import { geometryEdits } from "@/lib/viewer-edits";
 import { printOptions } from "@/lib/print-options";
 import { buildFailure } from "@/lib/ai/engineering-feedback";
-import { spawn } from "node:child_process";
+import {promisify} from "node:util";
+import { execFile, spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,6 +18,7 @@ function run(python: string, args: string[], signal: AbortSignal, board=false) {
     const child = spawn(python, [board?"scripts/enclosure.py":"scripts/engineering.py", ...args], {
       detached: true, stdio: ["ignore","ignore","pipe"],
       env: {
+        OPEN3DBUILDS_HOME: process.env.OPEN3DBUILDS_HOME,
         KICAD_PYTHON: process.env.KICAD_PYTHON,
         FREECAD_PYTHON: process.env.FREECAD_PYTHON, FREECAD_LIB: process.env.FREECAD_LIB,
         SLICER_ENGINE: process.env.SLICER_ENGINE, SLICER_BINARY: process.env.SLICER_BINARY,
@@ -41,9 +43,12 @@ function run(python: string, args: string[], signal: AbortSignal, board=false) {
   });
 }
 
-async function machines(): Promise<Record<string,{name:string;bed:number[]}>> {
-  const file = join(process.cwd(),"vendor/cadquery/skills/open3dbuilds/assets/printers.json");
-  return JSON.parse(await readFile(file,"utf8")).machines;
+async function machines(): Promise<Record<string,{name:string;bed:number[];nozzles:number[]}>> {
+  const {stdout}=await promisify(execFile)(process.env.ENGINEERING_PYTHON!,["-I","scripts/engineering.py","catalog"],{
+    timeout:10000,env:{NODE_ENV:process.env.NODE_ENV,PATH:process.env.PATH,HOME:process.env.HOME,
+      OPEN3DBUILDS_HOME:process.env.OPEN3DBUILDS_HOME}
+  });
+  return JSON.parse(stdout);
 }
 
 function extras(){
@@ -55,10 +60,15 @@ function extras(){
   };
 }
 
-export async function GET() {
+export async function GET(req:Request) {
+  const host=req.headers.get("host")||"";
+  if(!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host) ||
+    (req.headers.has("origin")&&req.headers.get("origin")!=="http://"+host) ||
+    (req.headers.has("x-forwarded-host")&&req.headers.get("x-forwarded-host")!==host))
+    return error("Local requests only",403);
   if (!process.env.ENGINEERING_PYTHON) return Response.json([]);
   try {
-    return Response.json(Object.entries(await machines()).map(([id,{name,bed}])=>({id,name,bed})),{
+    return Response.json(Object.entries(await machines()).map(([id,{name,bed,nozzles}])=>({id,name,bed,nozzles})),{
       headers:{"X-Engineering-Options":JSON.stringify(extras()),"Cache-Control":"no-store"}
     });
   } catch { return Response.json([]); }
@@ -118,8 +128,12 @@ export async function POST(req: Request) {
   }
   const printer=req.headers.get("x-printer");
   if(printer && settings.bed) return error("Choose a printer or custom bed dimensions.",400);
-  if(printer && (!/^[a-z0-9-]+$/.test(printer) || !Object.hasOwn(await machines(),printer)))
-    return error("Unknown printer",400);
+  if(printer){
+    try {
+      if(!/^[a-z0-9-]+$/.test(printer) || !Object.hasOwn(await machines(),printer))
+        return error("Unknown printer",400);
+    } catch {return error("Cannot read the local printer catalog.",503)}
+  }
   const freecad=req.headers.get("x-freecad")==="1";
   const slice=req.headers.get("x-slice")==="1";
   if(freecad && !extras().freecad) return error("FreeCAD is not configured.",400);

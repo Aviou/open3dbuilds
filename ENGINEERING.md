@@ -115,8 +115,8 @@ the earlier result. It bypasses the workbench STEP exporter.
 
 ## Optional desktop exports and slicing
 
-Configure these on the local server before startup. The browser only sends
-boolean options and a printer ID. It cannot supply an executable path.
+Configure these on the local server before startup. The browser passes
+model data and settings. It cannot supply an executable path.
 
 ### FreeCAD document and drawing sheets
 
@@ -407,3 +407,29 @@ Recheck this workaround when upgrading Replicad.
     node scripts/copy-wasm.mjs
     node --expose-gc scripts/step-lifetime.mjs
     pnpm test
+
+## Local printer catalog
+
+The browser lists the pinned backend's individual machines and shared
+family beds, including any models already imported in the local backend
+catalog. A shared bed is the intersection of usable regions, not a slicer
+target. Choose an individual model for software slicing. The dropdown
+also lists nozzle diameters where supplied. Empty nozzle data means
+the list is unknown. A stored printer that disappeared from the catalog
+must be reselected before rebuilding.
+
+To create a separate local catalog without replacing your existing one,
+use a new empty directory and an absolute path to a trusted profile tree
+with vendor JSON indexes. Keep the environment variable set when starting
+Next. Import replaces printers.json in that directory.
+
+    export OPEN3DBUILDS_HOME="$(mktemp -d)"
+    python scripts/engineering.py engine import-printers /absolute/path/to/resources/profiles --label "Local slicer"
+    python scripts/engineering.py catalog
+    ENGINEERING_PYTHON="$PWD/.venv/bin/python" pnpm exec next dev -H 127.0.0.1
+
+The browser receives only IDs, names, usable dimensions and nozzle sizes
+from this listing. Verify the setup before sharing a results archive.
+The browser test below uses a disposable synthetic catalog:
+
+    TEST_CATALOG=1 TEST_PRINT=1 python scripts/engineering-e2e.py

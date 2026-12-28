@@ -29,9 +29,10 @@ function unpack(zip:Uint8Array, fem:boolean):Result {
 
 export function EngineeringDialog({step,close,project,onDraft}:{onDraft?:(text:string)=>void;step:Uint8Array;close:()=>void;project?:string}) {
   const [options,setOptions]=useState({freecad:false,slicer:false});
-  const [printers,setPrinters]=useState<{id:string;name:string;bed:number[]}[]>([]);
+  const [printers,setPrinters]=useState<{id:string;name:string;bed:number[];nozzles:number[]}[]>([]);
   useEffect(()=>{
     fetch("/api/engineering").then(r=>{
+      if(!r.ok) throw Error("Catalog unavailable");
       setOptions(JSON.parse(r.headers.get("X-Engineering-Options") || "{}"));
       return r.json();
     }).then(setPrinters).catch(()=>setPrinters([]));
@@ -162,7 +163,8 @@ export function EngineeringDialog({step,close,project,onDraft}:{onDraft?:(text:s
         <label className="block">Printer
           <select key={printers.length} className="ml-2 rounded border p-2" name="printer" defaultValue={source?.row.inputs.printer ?? ""}>
             <option value="">Engine default</option>
-            {printers.map(p=><option key={p.id} value={p.id}>{p.name} · {p.bed.join(" × ")} mm</option>)}
+            {source?.row.inputs.printer && !printers.some(p=>p.id===source.row.inputs.printer) && <option value={source.row.inputs.printer}>{source.row.inputs.printer} · unavailable, choose another printer</option>}
+            {printers.map(p=><option key={p.id} value={p.id}>{p.name} · {p.bed.join(" × ")} mm{p.nozzles.length?" · Ø "+p.nozzles.join("/")+" mm":""}</option>)}
           </select>
         </label>
         <label className="block">Print material (all parts, independent of FEM)

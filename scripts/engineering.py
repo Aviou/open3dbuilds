@@ -19,6 +19,17 @@ def run(*args):
 def main():
     if not ENGINE.exists():
         sys.exit("Run git submodule update --init first")
+    if sys.argv[1:] == ["catalog"]:
+        sys.path.insert(0, str(ENGINE.parent))
+        from open3dbuilds.printers import presets
+
+        public = {
+            key: {k: item[k] for k in ("name", "bed", "nozzles")}
+            for key, item in presets().items()
+            if key != "common"
+        }
+        print(json.dumps(public, allow_nan=False))
+        return
     if sys.argv[1:2] == ["engine"]:
         run(*sys.argv[2:])
         return

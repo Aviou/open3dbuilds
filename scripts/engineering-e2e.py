@@ -30,6 +30,14 @@ def beam():
             ],
             check=True,
         )
+        if os.getenv("TEST_CATALOG"):
+            os.environ["OPEN3DBUILDS_HOME"] = folder
+            machine = dict(
+                name="Lab 220", brand="Fixture", bed=[220, 220, 220], nozzles=[0.6]
+            )
+            (Path(folder) / "printers.json").write_text(
+                json.dumps({"machines": {"lab-220": machine}})
+            )
         yield path
 
 
@@ -47,6 +55,9 @@ with (
     p.goto("http://127.0.0.1:3190/test-local", timeout=180000)
     p.locator("input").set_input_files(str(path))
     p.locator("select[name=printer]").select_option("a1-mini")
+    if os.getenv("TEST_CATALOG"):
+        assert "Ø 0.6 mm" in p.locator("option[value=lab-220]").inner_text()
+        assert p.locator("option[value=bambu-256]").count() == 1
     p.locator("select[name=material]").select_option("PLA")
     if os.getenv("TEST_PRINT"):
         p.get_by_text("Print settings and bed comparison").click()
@@ -164,8 +175,9 @@ with (
         assert p.locator("input[name=scale]").input_value() == "1.1"
         p.locator("input[name=autoMesh]").check()
         p.get_by_text("Build and verify").click()
+        p.get_by_text("Download results").wait_for(timeout=180000)
         with p.expect_download() as downloaded:
-            p.get_by_text("Download results").click(timeout=180000)
+            p.get_by_text("Download results").click()
         with zipfile.ZipFile(downloaded.value.path()) as archive:
             part = json.loads(archive.read("report.json"))["parts"][0]
             assert math.isclose(
