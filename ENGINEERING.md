@@ -142,8 +142,9 @@ Set SLICER_ENGINE to orca or bambu, SLICER_BINARY to an absolute path to the
 trusted OrcaSlicer or Bambu Studio executable and SLICER_PROFILES to its
 matching absolute resources/profiles directory. Use an installation that
 can run unattended in the server environment. A configured path is not a
-successful check. Select a printer and enable Slicer check, or run the CLI
-with --printer and --slice-check. The backend checks the plate manifest and
+successful check. Select a printer, a material and Slicer check. The CLI
+also needs --print-options with an explicit material, for example
+`{"material":"PLA"}`, alongside --printer and --slice-check. The backend checks the plate manifest and
 runs the local slicer in a temporary working directory. The combined browser
 job timeout increases to 540 seconds. No printer connection or print command
 is provided. Geometry verification and slice-check.json are separate results.
@@ -284,3 +285,38 @@ For CLI builds use --print-options with a JSON file such as
     {"nozzle":0.4,"layer":0.2,"walls":4,"infill":32,"margin":6,"reserve":1,"colors":1,"compare":true}
 
 Browser regression: TEST_PRINT=1 python scripts/engineering-e2e.py
+
+### Plate layout
+
+Choose Engine default before entering custom rectangular bed dimensions.
+The optional keep-outs are additional rectangles measured from the lower
+left. Enter four numbers per rectangle and separate rectangles with commas.
+Use part IDs from the build report to select a subset or assign colors.
+A global color and part colors are mutually exclusive. The assembly and
+BOM retain every part. The assembled layout requires flat, coplanar parts.
+Omitting 3MF print hints leaves settings to the slicer. Geometric checks
+on custom beds cannot substitute for a matching machine profile.
+
+Equivalent --print-options example for the CLI (structured arrays):
+
+    {"bed":[220,210,250],"exclude":[[0,0,20,20]],"only":["part001"],"partColors":["part001=#336699"],"noEmbed":true}
+
+### Reproducing the OrcaSlicer check
+
+The Linux x86-64 OrcaSlicer 2.5.5 AppImage bundles .opc profiles.
+Use the plain JSON under resources/profiles from the same upstream source
+tag v2.5.5, including inherited profiles and template includes. Use a
+trusted, verified local installation. For an extracted AppImage:
+
+    export SLICER_ENGINE=orca
+    export SLICER_BINARY=/absolute/path/squashfs-root/AppRun
+    export SLICER_PROFILES=/absolute/path/OrcaSlicer-2.5.5/resources/profiles
+    TEST_SLICE=1 TEST_PRINT=1 python scripts/engineering-e2e.py
+
+The reference run with the 80 × 16 × 6 mm beam on A1 mini, 0.4 mm
+nozzle, 0.20 mm Standard, Bambu PLA Basic, four walls and 32% infill
+returned 30 layers and 5166 extrusions. Different versions can differ.
+The print material applies to all imported printed parts. Approximate
+densities in g/cm³ are PLA 1.24, PETG 1.27, ABS 1.04 and ASA 1.07.
+Verify against your spool. FEM inputs are independent. If the matching
+preset is unavailable, the software reports a failed slice check.

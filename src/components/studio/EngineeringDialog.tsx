@@ -6,7 +6,7 @@ import { downloadBinaryFile } from "@/lib/kernel/exporters/export-step";
 
 import { appendRevision, listRevisions, readRevision, type Revision } from "./engineeringHistory";
 
-import { printFields } from "@/lib/print-options";
+import { layoutFields, materials, printFields } from "@/lib/print-options";
 import { feedback, type MeshPlan } from "@/lib/ai/engineering-feedback";
 import { ThermalView, type Field } from "./ThermalView";
 
@@ -65,9 +65,11 @@ export function EngineeringDialog({step,close,project,onDraft}:{onDraft?:(text:s
     const data = new FormData(form);
     const n = (k:string)=>Number(data.get(k));
     const headers: Record<string,string> = {"Content-Type":"application/step"};
-    const settings:Record<string,number|boolean>={};
+    const settings:Record<string,number|boolean|string>={};
     for(const [key] of printFields) if(data.get(key)) settings[key]=n(key);
-    if(data.has("compare")) settings.compare=true;
+    if(data.get("material")) settings.material=String(data.get("material"));
+    for(const [key] of layoutFields) if(data.get(key)) settings[key]=String(data.get(key)).trim();
+    for(const key of ["compare","assembled","noEmbed"]) if(data.has(key)) settings[key]=true;
     headers["X-Print-Options"]=JSON.stringify(settings);
     if(data.has("freecad")) headers["X-FreeCAD"]="1";
     if(data.has("slice")) headers["X-Slice"]="1";
@@ -122,6 +124,12 @@ export function EngineeringDialog({step,close,project,onDraft}:{onDraft?:(text:s
             {printers.map(p=><option key={p.id} value={p.id}>{p.name} · {p.bed.join(" × ")} mm</option>)}
           </select>
         </label>
+        <label className="block">Print material (all parts, independent of FEM)
+          <select className="ml-2 rounded border p-2" name="material" defaultValue={source?.row.inputs.material??""}>
+            <option value="">Assumed PLA · select for slicing</option>
+            {materials.map(m=><option key={m}>{m}</option>)}
+          </select>
+        </label>
         <details className="rounded border p-2">
           <summary className="cursor-pointer">Print settings and bed comparison</summary>
           <div className="my-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -131,6 +139,14 @@ export function EngineeringDialog({step,close,project,onDraft}:{onDraft?:(text:s
                 defaultValue={source?.row.inputs[key]??""}/>
             </label>)}
           </div>
+          <div className="my-2 grid gap-2 sm:grid-cols-2">
+            {layoutFields.map(([key,label,example])=><label key={key}>{label}
+              <input className="block w-full rounded border p-2" placeholder={example} name={key}
+                maxLength={1024} defaultValue={source?.row.inputs[key]??""}/>
+            </label>)}
+          </div>
+          <label className="block"><input type="checkbox" name="assembled" defaultChecked={!!source?.row.inputs.assembled}/> Keep flat parts in assembled positions</label>
+          <label className="block"><input type="checkbox" name="noEmbed" defaultChecked={!!source?.row.inputs.noEmbed}/> Omit print hints in 3MF</label>
           <label><input type="checkbox" name="compare" defaultChecked={!!source?.row.inputs.compare}/> Compare printer beds after verification</label>
         </details>
         <div className="flex flex-wrap gap-4">

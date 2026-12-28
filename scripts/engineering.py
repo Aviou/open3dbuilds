@@ -84,11 +84,41 @@ def main():
                 + "))\n"
             )
     options = json.loads(a.print_options.read_text()) if a.print_options else {}
+    # The upstream importer labels guessed PLA as "PLA (assumed)", which
+    # cannot match a slicer preset. Only replace it on explicit selection.
+    if "material" in options:
+        densities = {"PLA": 1.24, "PETG": 1.27, "ABS": 1.04, "ASA": 1.07}
+        material = options["material"]
+        if material not in densities:
+            p.error("Unknown print material")
+        template = dest / "design.py"
+        code = template.read_text()
+        if code.count('"PLA (assumed)"') != 1 or code.count("else 1.24,") != 1:
+            p.error("Unexpected import template")
+        template.write_text(
+            code.replace('"PLA (assumed)"', repr(material)).replace(
+                "else 1.24,", f"else {densities[material]},"
+            )
+        )
     flags = ["--printer", a.printer] if a.printer else []
     for field in ("walls", "infill", "layer", "nozzle", "reserve", "margin", "colors"):
         if field in options:
             flag = "--color-limit" if field == "colors" else "--" + field
             flags.extend([flag, str(options[field])])
+    if "bed" in options:
+        flags.extend(["--bed", *map(str, options["bed"])])
+    for rect in options.get("exclude", []):
+        flags.extend(["--exclude", *map(str, rect)])
+    if options.get("assembled"):
+        flags.append("--assembled")
+    if options.get("noEmbed"):
+        flags.append("--no-embed-settings")
+    if "singleColor" in options:
+        flags.extend(["--single-color", options["singleColor"]])
+    for color in options.get("partColors", []):
+        flags.extend(["--color", color])
+    if "only" in options:
+        flags.extend(["--only", *options["only"]])
     run("build", dest, *flags)
     if options.get("compare"):
         data = subprocess.check_output(

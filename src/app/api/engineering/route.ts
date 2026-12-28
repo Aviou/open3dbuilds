@@ -111,11 +111,13 @@ export async function POST(req: Request) {
   try { settings=printOptions(req.headers.get("x-print-options")||"{}"); }
   catch(e){return error(e instanceof SyntaxError?"Invalid print settings":String(e),400)}
   const printer=req.headers.get("x-printer");
+  if(printer && settings.bed) return error("Choose a printer or custom bed dimensions.",400);
   if(printer && (!/^[a-z0-9-]+$/.test(printer) || !Object.hasOwn(await machines(),printer)))
     return error("Unknown printer",400);
   const freecad=req.headers.get("x-freecad")==="1";
   const slice=req.headers.get("x-slice")==="1";
   if(freecad && !extras().freecad) return error("FreeCAD is not configured.",400);
+  if(slice && !settings.material) return error("Select a print material for slicing.",400);
   if(slice && (!printer || !extras().slicer)) return error("Choose a printer and configure the local slicer.",400);
   let study;
   const coupled = req.headers.get("x-thermal")==="1";

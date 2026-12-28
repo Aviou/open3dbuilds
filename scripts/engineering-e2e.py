@@ -41,19 +41,25 @@ with (
     )
     p = b.new_page(viewport={"width": 1500, "height": 1000})
     p.on("pageerror", lambda e: print("ERR", str(e)[:150]))
-    p.goto("http://127.0.0.1:3190/test-local", timeout=90000)
+    p.goto("http://127.0.0.1:3190/test-local", timeout=180000)
     p.locator("input").set_input_files(str(path))
     p.locator("select[name=printer]").select_option("a1-mini")
+    p.locator("select[name=material]").select_option("PLA")
     if os.getenv("TEST_PRINT"):
         p.get_by_text("Print settings and bed comparison").click()
         p.locator("input[name=walls]").fill("4")
         p.locator("input[name=infill]").fill("32")
         p.locator("input[name=compare]").check()
+        p.locator("input[name=exclude]").fill("0 0 10 10")
+        p.locator("input[name=only]").fill("part001")
+        p.locator("input[name=partColors]").fill("part001=#336699")
+    if os.getenv("TEST_SLICE"):
+        p.locator("input[name=slice]").check()
     p.get_by_label("Linear static FEM").check()
     if os.getenv("FREECAD_PYTHON"):
         p.locator("input[name=freecad]").check()
     p.get_by_text("Build and verify").click()
-    p.get_by_text("Download results").wait_for(timeout=90000)
+    p.get_by_text("Download results").wait_for(timeout=180000)
     p.frame_locator('iframe[title="CadQuery Studio"]').get_by_text(
         "Imported design · STEP", exact=True
     ).first.wait_for()
@@ -64,17 +70,24 @@ with (
             with p.expect_download() as downloaded:
                 p.get_by_text(button, exact=True).click()
             assert downloaded.value.path().read_bytes().startswith(magic)
+    if os.getenv("TEST_SLICE"):
+        assert "Slicer check passed" in p.locator("body").inner_text()
+        print("SLICE PASS")
     p.reload()
     p.locator("input").set_input_files(str(path))
     sel = p.get_by_label("Engineering history")
     sel.locator("option").nth(1).wait_for(state="attached")
     sel.select_option(index=1)
     p.get_by_text("Download results").wait_for()
+    assert p.locator("select[name=material]").input_value() == "PLA"
     assert p.locator("select[name=printer]").input_value() == "a1-mini"
     if os.getenv("TEST_PRINT"):
         assert p.locator("input[name=walls]").input_value() == "4"
         assert p.locator("input[name=infill]").input_value() == "32"
         p.get_by_text("Bed fit ·", exact=False).wait_for()
+        assert p.locator("input[name=exclude]").input_value() == "0 0 10 10"
+        assert p.locator("input[name=only]").input_value() == "part001"
+        assert p.locator("input[name=partColors]").input_value() == "part001=#336699"
         print("PRINT OPTIONS PASS")
     assert p.get_by_label("X", exact=True).input_value() == "48"
     if os.getenv("TEST_MESH"):
@@ -82,7 +95,7 @@ with (
         p.locator("input[name=Mesh]").fill("0.5")
     p.get_by_label("X", exact=True).fill("96")
     p.get_by_text("Build and verify").click()
-    p.get_by_text("Download results").wait_for(timeout=90000)
+    p.get_by_text("Download results").wait_for(timeout=180000)
     assert "1.0000 MPa" in p.locator("body").inner_text()
     if os.getenv("TEST_MESH"):
         assert "Mesh target 0.5 → 2.339214" in p.locator("body").inner_text()
@@ -96,16 +109,15 @@ with (
         p.get_by_label("X", exact=True).fill("0")
         p.locator("input[name=pressure]").fill("0.5")
         p.get_by_text("Build and verify").click()
-        p.get_by_text("Heat to sink", exact=False).wait_for(timeout=90000)
+        p.get_by_text("Heat to sink", exact=False).wait_for(timeout=180000)
         assert "30.000" in p.locator("section").inner_text()
         p.get_by_label("Surface field").select_option("stress")
         p.locator("section canvas").wait_for()
         assert "0.50000" in p.locator("section").inner_text()
         print("THERMAL PASS")
     if os.getenv("TEST_MESH"):
-        p.locator("details:not([open]) summary").first.click() if not p.locator(
-            "details[open]"
-        ).count() else None
+        if not p.get_by_text("Append to chat draft").is_visible():
+            p.get_by_text("Review agent feedback").click()
         p.get_by_text("Append to chat draft").click()
         assert "FEM peak:" in p.title()
         print("FEEDBACK PASS")
