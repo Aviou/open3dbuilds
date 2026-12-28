@@ -150,3 +150,38 @@ is provided. Geometry verification and slice-check.json are separate results.
 Inspect the slicer status even if the build succeeds. A missing profile or
 invalid output is a failed check. Supports, adhesion and print quality still
 require separate review.
+
+## Steady thermal and mechanical analysis
+
+In Local build & FEM enable Linear static FEM, then Steady heat + thermal
+expansion + pressure. Use the same optional solver environment as the
+original stress tests. CLI example for a fresh destination:
+
+    python scripts/engineering.py beam.step ./coupled --thermal scripts/thermal.json
+    python scripts/thermal-test.py
+    TEST_THERMAL=1 python scripts/engineering-e2e.py
+
+The JSON is an example for an 80 × 16 × 6 mm beam, not a material database.
+Fixed selects an extreme planar face clamped in all directions at sink
+temperature. Loaded selects another extreme face. Heat power in W and XYZ
+force in N are distributed over its area. Positive pressure in MPa acts
+inward, in addition to the force. Set the example X force to zero when
+using pressure alone. All other faces use a uniform convection coefficient
+in W/(m² K), or insulation at zero. Conductivity is W/(m K). Temperatures
+are °C. Expansion is µm/(m K) relative to the stress-free temperature.
+Zero expansion disables thermal strain, not conduction.
+
+The solver uses one tetrahedral mesh, a linear temperature field and
+quadratic displacements. The steady temperature drives isotropic linear
+elasticity in one direction. Heat balance and net force balance are checked.
+Limits include 20,000 elements, 85,000 mechanical DOFs and 4% volume
+deviation. No transient effects, contact, radiation, airflow solution,
+large strains, plasticity, FDM anisotropy or multiple materials. Refine the
+mesh and inspect boundary conditions before relying on local peaks.
+
+The field panel displays the undeformed selected solid. Stress is sampled
+at adjacent element centroids. The full results download contains thermal.json
+with settings, reaction, thermal balance, mesh coordinates, boundary
+triangles, nodal temperatures and displacements, and one stress per surface
+triangle. Overall extrema include interior elements. The offline CadQuery
+viewer and kit remain geometry-only for this mode.

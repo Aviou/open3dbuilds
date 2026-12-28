@@ -78,16 +78,25 @@ export async function POST(req: Request) {
   if(freecad && !extras().freecad) return error("FreeCAD is not configured.",400);
   if(slice && (!printer || !extras().slicer)) return error("Choose a printer and configure the local slicer.",400);
   let study;
+  const coupled = req.headers.get("x-thermal")==="1";
   const raw = req.headers.get("x-study");
+  if(coupled && !raw) return error("Missing thermal inputs",400);
   if (raw) {
     try {
       const {key,fixed,loaded,force,young,poisson,size} = JSON.parse(raw);
       const face = (v: unknown) => typeof v === "string" && /^[+-][xyz]$/.test(v);
       if (typeof key !== "string" || !/^part\d{3}$/.test(key) || !face(fixed) || !face(loaded) || fixed === loaded ||
-          !Array.isArray(force) || force.length !== 3 || !force.every(Number.isFinite) || !(Math.hypot(...force) > 0) ||
-          ![young,poisson,size].every(Number.isFinite) || young <= 0 || poisson < 0 || poisson >= .5 || size < .2 || size > 100)
+          !Array.isArray(force) || force.length !== 3 || !force.every(Number.isFinite) || (!coupled && !(Math.hypot(...force) > 0)) ||
+          ![young,poisson,size].every(Number.isFinite) || young <= 0 || poisson < 0 || poisson >= .499 || size < .2 || size > 100)
         return error("Check part, faces, nonzero force and material values.",400);
-      study = {key,fixed,loaded,force,young,poisson,size};
+      const base = {key,fixed,loaded,force,young,poisson,size};
+      if(coupled){
+        const {k,power,sink,ambient,film,reference,alpha,pressure}=JSON.parse(raw);
+        if(![k,power,sink,ambient,film,reference,alpha,pressure].every(Number.isFinite) ||
+          k<=0 || power<0 || film<0 || Math.min(sink,ambient,reference)<-273.15 || pressure<0)
+          return error("Check conductivity, heat input, temperatures, convection and pressure.",400);
+        study={...base,k,power,sink,ambient,film,reference,alpha,pressure};
+      }else study=base;
     } catch { return error("Invalid study",400); }
   }
   if (busy) return error("Another build is running",409);
@@ -106,13 +115,14 @@ export async function POST(req: Request) {
     if (study) {
       const file = join(dir,"case.json");
       await writeFile(file,JSON.stringify(study));
-      args.push("--study",file);
+      args.push(coupled?"--thermal":"--study",file);
     }
     await run(python,args,req.signal);
     const optional:Record<string,Uint8Array>={};
     if(freecad){
       for(const name of ["assembly.FCStd","views.pdf"]) optional[name]=await readFile(join(dest,name));
     }
+    if(coupled) optional["thermal.json"]=await readFile(join(dest,"thermal.json"));
     if(slice) optional["slice-check.json"]=await readFile(join(dest,"slice-check.json"));
     const zip = zipSync({
       ...optional,

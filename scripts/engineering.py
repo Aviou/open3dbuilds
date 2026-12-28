@@ -28,6 +28,7 @@ def main():
     p.add_argument(
         "--study", type=Path, help="JSON keyword arguments for d.stress including key"
     )
+    p.add_argument("--thermal", type=Path)
     p.add_argument("--printer")
     p.add_argument("--freecad", action="store_true")
     p.add_argument("--slice-check", action="store_true")
@@ -63,6 +64,10 @@ def main():
             )
     run("build", dest, *(["--printer", a.printer] if a.printer else []))
     run("verify", dest)
+    if a.thermal:
+        from thermoelastic import write_result
+
+        write_result(dest, json.loads(a.thermal.read_text()))
     if a.freecad:
         subprocess.run(
             [

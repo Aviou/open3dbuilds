@@ -18,3 +18,7 @@ next-env.d.ts
 playwright-report/
 test-results/
 verify-screenshots/
+
+# Local Python engineering tools
+__pycache__/
+.venv/

@@ -6,15 +6,18 @@ import { downloadBinaryFile } from "@/lib/kernel/exporters/export-step";
 
 import { appendRevision, listRevisions, readRevision, type Revision } from "./engineeringHistory";
 
+import { ThermalView, type Field } from "./ThermalView";
+
 type SliceReport = {ok:boolean;error?:string;plates:{file:string;ok:boolean;error?:string}[]};
-type Result = { cad?:Uint8Array;pdf?:Uint8Array;slice?:SliceReport;kit:Uint8Array; html: string; zip: Uint8Array; peak?: number; displacement?: number; count: number };
+type Result = { thermal?:Field; cad?:Uint8Array;pdf?:Uint8Array;slice?:SliceReport;kit:Uint8Array; html: string; zip: Uint8Array; peak?: number; displacement?: number; count: number };
 const faces = ["-x","+x","-y","+y","-z","+z"];
 function unpack(zip:Uint8Array, fem:boolean):Result {
   const files = unzipSync(zip);
   const report = JSON.parse(strFromU8(files["report.json"]));
-  const study = report.studies?.[0];
+  const thermal:Field|undefined=files["thermal.json"]?JSON.parse(strFromU8(files["thermal.json"])):undefined;
+  const study = thermal ?? report.studies?.[0];
   if(fem && !study) throw new Error("Missing FEM results");
-  return {zip,cad:files["assembly.FCStd"],pdf:files["views.pdf"],
+  return {zip,thermal,cad:files["assembly.FCStd"],pdf:files["views.pdf"],
     slice:files["slice-check.json"]?JSON.parse(strFromU8(files["slice-check.json"])):undefined,kit:files["kit.zip"],html:strFromU8(files["index.html"]),count:report.parts.length,peak:study?.peak,displacement:study?.displacement};
 }
 
@@ -38,17 +41,18 @@ export function EngineeringDialog({step,close,project}:{step:Uint8Array;close:()
   async function restore(row?:Revision){
     setError("");setNotice("");setBusy(true);
     try {
-      if(!row){setSource(undefined);setFem(false);setResult(undefined);return}
+      if(!row){setSource(undefined);setFem(false);setCoupled(false);setResult(undefined);return}
       const saved=await readRevision(row.id);
       const hasStudy=!!row.inputs.Part;
       const decoded=unpack(saved.zip,hasStudy);
-      setSource({row,step:saved.step});setFem(hasStudy);setResult(decoded);
+      setSource({row,step:saved.step});setFem(hasStudy);setCoupled(!!decoded.thermal);setResult(decoded);
     }catch{setError("Could not read this local revision.")}
     finally{setBusy(false)}
   }
   const [result,setResult] = useState<Result>();
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
+  const [coupled,setCoupled]=useState(false);
   const [fem,setFem] = useState(false);
   const abort = useRef<AbortController|null>(null);
   useEffect(()=>()=>abort.current?.abort(),[]);
@@ -59,9 +63,12 @@ export function EngineeringDialog({step,close,project}:{step:Uint8Array;close:()
     if(data.has("freecad")) headers["X-FreeCAD"]="1";
     if(data.has("slice")) headers["X-Slice"]="1";
     if(data.get("printer")) headers["X-Printer"]=String(data.get("printer"));
+    if(fem && coupled) headers["X-Thermal"]="1";
     if(fem) headers["X-Study"] = JSON.stringify({
       key:"part"+String(n("Part")).padStart(3,"0"),fixed:data.get("Fixed"),loaded:data.get("Loaded"),
-      force:["X","Y","Z"].map(n),young:n("E"),poisson:n("ν"),size:n("Mesh")
+      force:["X","Y","Z"].map(n),young:n("E"),poisson:n("ν"),size:n("Mesh"),
+      ...(coupled?{k:n("k"),power:n("power"),sink:n("sink"),ambient:n("ambient"),film:n("film"),
+        reference:n("reference"),alpha:n("alpha"),pressure:n("pressure")}:{})
     });
     setBusy(true);setError("");setResult(undefined);
     abort.current = new AbortController();
@@ -115,7 +122,17 @@ export function EngineeringDialog({step,close,project}:{step:Uint8Array;close:()
         {["Fixed","Loaded"].map((k,i)=><label key={k}>{k}<select className="block rounded border p-2" name={k} defaultValue={source?.row.inputs[k] ?? faces[i]}>{faces.map(v=><option key={v}>{v}</option>)}</select></label>)}
         {Object.entries({Part:1,X:48,Y:0,Z:0,E:2400,"ν":0,Mesh:5}).map(([k,v])=><label key={k}>{k}
           <input required className="block w-20 rounded border p-2" type="number" step={k==="Part"?1:"any"} min={k==="Part"?1:undefined} name={k} defaultValue={source?.row.inputs[k] ?? v}/></label>)}
-        </div></>}
+        </div>
+        <label className="block"><input type="checkbox" name="coupled" checked={coupled} onChange={e=>setCoupled(e.target.checked)}/> Steady heat + thermal expansion + pressure</label>
+        {coupled && <div className="rounded-lg border p-3">
+          <p>Fixed face is the heat sink. The loaded face receives heat, inward pressure and XYZ force together. Set unwanted forces to zero. Other faces exchange heat with ambient air.</p>
+          <div className="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {Object.entries({power:["Heat (W)",1.2],k:["Conductivity (W/m·K)",100],sink:["Sink (°C)",20],
+            ambient:["Air (°C)",20],film:["Convection (W/m²·K)",0],reference:["Stress-free (°C)",20],
+            alpha:["Expansion (µm/m·K)",0],pressure:["Pressure (MPa)",0]}).map(([name,[label,v]])=>
+              <label key={name}>{label}<input required type="number" step="any" name={name} defaultValue={source?.row.inputs[name]??v} className="block w-full rounded border p-2"/></label>)}
+          </div>
+        </div>}</>}
         <button className="rounded-lg bg-black px-4 py-2 text-white">{busy?"Running local checks…":"Build and verify"}</button>
       </fieldset>
     </form>
@@ -132,6 +149,7 @@ export function EngineeringDialog({step,close,project}:{step:Uint8Array;close:()
         Slicer check {result.slice.ok?"passed":"failed"} · {result.slice.error}
         {result.slice.plates.map((plate,i)=><p key={i}>{plate.file} · {plate.ok?"OK":plate.error || "Failed"}</p>)}
       </div>}
+      {result.thermal && <ThermalView field={result.thermal}/>}
       <iframe title="CadQuery Studio" sandbox="allow-scripts allow-downloads" className="h-[55vh] w-full rounded-lg border" srcDoc={result.html}/></>}
   </dialog>,document.body);
 }
