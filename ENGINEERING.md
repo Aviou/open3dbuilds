@@ -78,7 +78,7 @@ This optional route is off by default. Never expose it via a proxy or public
 listener. Host and origin checks do not authenticate local clients. Native CAD
 processing is not sandboxed. Only submit trusted STEP models. One job per
 process, 16 MiB STEP limit and 180 second subprocess timeout. Use the CLI for
-disk-based history, slicer checks and larger models.
+disk-based history and larger models.
 
 ## Engineering revision history
 
@@ -94,7 +94,7 @@ results. Removing a workbench project does not clear the separate engineering
 database. Clearing site data removes all browser-local projects and builds.
 
 Choose a printer from the pinned backend catalog before building. The profile
-controls build volume and plate preparation. This does not run a slicer.
+controls build volume and plate preparation. Selecting a printer alone does not run a slicer.
 The kit download includes the generated plates, source and manufacturing
 files. The full archive also contains the offline viewer and report.
 
@@ -112,3 +112,41 @@ Set CHROMIUM to use an existing compatible executable. The fixture mounts
 the actual dialog with a known STEP solid. It checks a printer-specific
 FEM build, embedded viewer, reload, restore, force change and recovery of
 the earlier result. It bypasses the workbench STEP exporter.
+
+## Optional desktop exports and slicing
+
+Configure these on the local server before startup. The browser only sends
+boolean options and a printer ID. It cannot supply an executable path.
+
+### FreeCAD document and drawing sheets
+
+For Debian installations with FreeCAD, TechDraw and ReportLab in system Python:
+
+    export FREECAD_PYTHON=/usr/bin/python3
+    export FREECAD_LIB=/usr/lib/freecad/lib
+    PYTHONPATH="$FREECAD_LIB" "$FREECAD_PYTHON" -c 'import FreeCAD, Part, TechDraw, reportlab'
+
+Enable FreeCAD + PDF for an imported STEP build, or add --freecad to
+scripts/engineering.py. The results archive contains assembly.FCStd with
+one static Part feature per imported part and views.pdf with three orthographic
+views per part. On reopening, the exporter checks object count, shape validity,
+volume and bounding box center. This does not restore feature history,
+constraints or assembly mates. The sheets show envelope dimensions in mm
+and hidden edges for review. They lack tolerances and detailed feature
+dimensions and must not be used as cutting templates. The browser test
+checks both downloads when FREECAD_PYTHON is set.
+
+### Optional slicer validation
+
+Set SLICER_ENGINE to orca or bambu, SLICER_BINARY to an absolute path to the
+trusted OrcaSlicer or Bambu Studio executable and SLICER_PROFILES to its
+matching absolute resources/profiles directory. Use an installation that
+can run unattended in the server environment. A configured path is not a
+successful check. Select a printer and enable Slicer check, or run the CLI
+with --printer and --slice-check. The backend checks the plate manifest and
+runs the local slicer in a temporary working directory. The combined browser
+job timeout increases to 540 seconds. No printer connection or print command
+is provided. Geometry verification and slice-check.json are separate results.
+Inspect the slicer status even if the build succeeds. A missing profile or
+invalid output is a failed check. Supports, adhesion and print quality still
+require separate review.

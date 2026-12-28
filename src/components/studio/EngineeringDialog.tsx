@@ -6,20 +6,26 @@ import { downloadBinaryFile } from "@/lib/kernel/exporters/export-step";
 
 import { appendRevision, listRevisions, readRevision, type Revision } from "./engineeringHistory";
 
-type Result = { kit:Uint8Array; html: string; zip: Uint8Array; peak?: number; displacement?: number; count: number };
+type SliceReport = {ok:boolean;error?:string;plates:{file:string;ok:boolean;error?:string}[]};
+type Result = { cad?:Uint8Array;pdf?:Uint8Array;slice?:SliceReport;kit:Uint8Array; html: string; zip: Uint8Array; peak?: number; displacement?: number; count: number };
 const faces = ["-x","+x","-y","+y","-z","+z"];
 function unpack(zip:Uint8Array, fem:boolean):Result {
   const files = unzipSync(zip);
   const report = JSON.parse(strFromU8(files["report.json"]));
   const study = report.studies?.[0];
   if(fem && !study) throw new Error("Missing FEM results");
-  return {zip,kit:files["kit.zip"],html:strFromU8(files["index.html"]),count:report.parts.length,peak:study?.peak,displacement:study?.displacement};
+  return {zip,cad:files["assembly.FCStd"],pdf:files["views.pdf"],
+    slice:files["slice-check.json"]?JSON.parse(strFromU8(files["slice-check.json"])):undefined,kit:files["kit.zip"],html:strFromU8(files["index.html"]),count:report.parts.length,peak:study?.peak,displacement:study?.displacement};
 }
 
 export function EngineeringDialog({step,close,project}:{step:Uint8Array;close:()=>void;project?:string}) {
+  const [options,setOptions]=useState({freecad:false,slicer:false});
   const [printers,setPrinters]=useState<{id:string;name:string;bed:number[]}[]>([]);
   useEffect(()=>{
-    fetch("/api/engineering").then(r=>r.json()).then(setPrinters).catch(()=>setPrinters([]));
+    fetch("/api/engineering").then(r=>{
+      setOptions(JSON.parse(r.headers.get("X-Engineering-Options") || "{}"));
+      return r.json();
+    }).then(setPrinters).catch(()=>setPrinters([]));
   },[]);
   const [history,setHistory] = useState<Revision[]>([]);
   const [source,setSource] = useState<{row:Revision;step:Uint8Array}>();
@@ -50,6 +56,8 @@ export function EngineeringDialog({step,close,project}:{step:Uint8Array;close:()
     const data = new FormData(form);
     const n = (k:string)=>Number(data.get(k));
     const headers: Record<string,string> = {"Content-Type":"application/step"};
+    if(data.has("freecad")) headers["X-FreeCAD"]="1";
+    if(data.has("slice")) headers["X-Slice"]="1";
     if(data.get("printer")) headers["X-Printer"]=String(data.get("printer"));
     if(fem) headers["X-Study"] = JSON.stringify({
       key:"part"+String(n("Part")).padStart(3,"0"),fixed:data.get("Fixed"),loaded:data.get("Loaded"),
@@ -97,6 +105,10 @@ export function EngineeringDialog({step,close,project}:{step:Uint8Array;close:()
             {printers.map(p=><option key={p.id} value={p.id}>{p.name} · {p.bed.join(" × ")} mm</option>)}
           </select>
         </label>
+        <div className="flex flex-wrap gap-4">
+          <label><input type="checkbox" name="freecad" disabled={!options.freecad} defaultChecked={!!source?.row.inputs.freecad}/> FreeCAD + PDF {options.freecad?"":"(not configured)"}</label>
+          <label><input type="checkbox" name="slice" disabled={!options.slicer} defaultChecked={!!source?.row.inputs.slice}/> Slicer check {options.slicer?"(select a printer)":"(not configured)"}</label>
+        </div>
         <label><input type="checkbox" checked={fem} onChange={e=>setFem(e.target.checked)}/> Linear static FEM</label>
         {fem && <><p>Choose opposite planar faces and check the imported part number. Force in N, E in MPa, mesh in mm. Example values only.</p>
         <div className="flex flex-wrap gap-2">
@@ -109,9 +121,17 @@ export function EngineeringDialog({step,close,project}:{step:Uint8Array;close:()
     </form>
     {error && <p role="alert" className="text-red-700">{error}</p>}
     {result && <><div className="my-2 flex flex-wrap justify-between">
-      <strong>Verified · {result.count} part(s) {result.peak!=null && <> · Peak {result.peak.toPrecision(5)} MPa · Max displacement {result.displacement?.toPrecision(5)} mm</>}</strong>
+      <strong>Geometry verified · {result.count} part(s) {result.peak!=null && <> · Peak {result.peak.toPrecision(5)} MPa · Max displacement {result.displacement?.toPrecision(5)} mm</>}</strong>
       <button className="underline" onClick={()=>downloadBinaryFile(result.kit,"kit.zip","application/zip")}>Download kit</button>
       <button className="underline" onClick={()=>downloadBinaryFile(result.zip,"engineering-results.zip","application/zip")}>Download results</button></div>
+      <div className="my-2 flex gap-4">
+        {result.cad && <button className="underline" onClick={()=>downloadBinaryFile(result.cad!,"assembly.FCStd","application/octet-stream")}>FreeCAD document</button>}
+        {result.pdf && <button className="underline" onClick={()=>downloadBinaryFile(result.pdf!,"views.pdf","application/pdf")}>PDF views</button>}
+      </div>
+      {result.slice && <div role="status" className={result.slice.ok?"text-green-800":"text-red-700"}>
+        Slicer check {result.slice.ok?"passed":"failed"} · {result.slice.error}
+        {result.slice.plates.map((plate,i)=><p key={i}>{plate.file} · {plate.ok?"OK":plate.error || "Failed"}</p>)}
+      </div>}
       <iframe title="CadQuery Studio" sandbox="allow-scripts allow-downloads" className="h-[55vh] w-full rounded-lg border" srcDoc={result.html}/></>}
   </dialog>,document.body);
 }

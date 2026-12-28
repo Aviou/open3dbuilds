@@ -13,14 +13,18 @@ function run(python: string, args: string[], signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
     const child = spawn(python, ["scripts/engineering.py", ...args], {
       detached: true, stdio: ["ignore","ignore","pipe"],
-      env: { NODE_ENV: process.env.NODE_ENV, PATH: process.env.PATH, HOME: process.env.HOME, OPENBLAS_NUM_THREADS:"1" },
+      env: {
+        FREECAD_PYTHON: process.env.FREECAD_PYTHON, FREECAD_LIB: process.env.FREECAD_LIB,
+        SLICER_ENGINE: process.env.SLICER_ENGINE, SLICER_BINARY: process.env.SLICER_BINARY,
+        SLICER_PROFILES: process.env.SLICER_PROFILES,
+        NODE_ENV: process.env.NODE_ENV, PATH: process.env.PATH, HOME: process.env.HOME, OPENBLAS_NUM_THREADS:"1" },
     });
     let log = "";
     child.stderr.on("data", chunk => { log = (log + chunk).slice(-4096); });
     const stop = () => {
       if (child.pid) try { process.kill(-child.pid, "SIGKILL"); } catch { /* already stopped */ }
     };
-    const timer = setTimeout(stop, 180000);
+    const timer = setTimeout(stop, args.includes("--slice-check") ? 540000 : 180000);
     signal.addEventListener("abort", stop);
     if (signal.aborted) stop();
     child.on("error", err => reject(err));
@@ -38,10 +42,21 @@ async function machines(): Promise<Record<string,{name:string;bed:number[]}>> {
   return JSON.parse(await readFile(file,"utf8")).machines;
 }
 
+function extras(){
+  const env = process.env;
+  return {
+    freecad: Boolean(env.FREECAD_PYTHON?.startsWith("/")),
+    slicer: Boolean(env.SLICER_BINARY?.startsWith("/") && env.SLICER_PROFILES?.startsWith("/") &&
+      ["orca","bambu"].includes(env.SLICER_ENGINE || "")),
+  };
+}
+
 export async function GET() {
   if (!process.env.ENGINEERING_PYTHON) return Response.json([]);
   try {
-    return Response.json(Object.entries(await machines()).map(([id,{name,bed}])=>({id,name,bed})));
+    return Response.json(Object.entries(await machines()).map(([id,{name,bed}])=>({id,name,bed})),{
+      headers:{"X-Engineering-Options":JSON.stringify(extras()),"Cache-Control":"no-store"}
+    });
   } catch { return Response.json([]); }
 }
 
@@ -58,6 +73,10 @@ export async function POST(req: Request) {
   const printer=req.headers.get("x-printer");
   if(printer && (!/^[a-z0-9-]+$/.test(printer) || !Object.hasOwn(await machines(),printer)))
     return error("Unknown printer",400);
+  const freecad=req.headers.get("x-freecad")==="1";
+  const slice=req.headers.get("x-slice")==="1";
+  if(freecad && !extras().freecad) return error("FreeCAD is not configured.",400);
+  if(slice && (!printer || !extras().slicer)) return error("Choose a printer and configure the local slicer.",400);
   let study;
   const raw = req.headers.get("x-study");
   if (raw) {
@@ -71,6 +90,7 @@ export async function POST(req: Request) {
       study = {key,fixed,loaded,force,young,poisson,size};
     } catch { return error("Invalid study",400); }
   }
+  if (busy) return error("Another build is running",409);
   busy = true;
   let dir;
   try {
@@ -80,6 +100,8 @@ export async function POST(req: Request) {
     const src = join(dir,"model.step"), dest = join(dir,"project");
     await writeFile(src, bytes);
     const args = [src,dest];
+    if(freecad) args.push("--freecad");
+    if(slice) args.push("--slice-check");
     if(printer) args.push("--printer",printer);
     if (study) {
       const file = join(dir,"case.json");
@@ -87,7 +109,13 @@ export async function POST(req: Request) {
       args.push("--study",file);
     }
     await run(python,args,req.signal);
+    const optional:Record<string,Uint8Array>={};
+    if(freecad){
+      for(const name of ["assembly.FCStd","views.pdf"]) optional[name]=await readFile(join(dest,name));
+    }
+    if(slice) optional["slice-check.json"]=await readFile(join(dest,"slice-check.json"));
     const zip = zipSync({
+      ...optional,
       "index.html": await readFile(join(dest,"index.html")),
       "kit.zip": await readFile(join(dest,"kit.zip")),
       "report.json": await readFile(join(dest,"versions/v001/files/report.json")),

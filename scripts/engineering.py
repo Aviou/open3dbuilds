@@ -1,5 +1,7 @@
 """Local bridge for browser exports. Only execute trusted projects."""
+
 import argparse
+import os
 import json
 import subprocess
 import sys
@@ -7,7 +9,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-ENGINE = ROOT / 'vendor/cadquery/skills/open3dbuilds/scripts/engine.py'
+ENGINE = ROOT / "vendor/cadquery/skills/open3dbuilds/scripts/engine.py"
 
 
 def run(*args):
@@ -16,40 +18,104 @@ def run(*args):
 
 def main():
     if not ENGINE.exists():
-        sys.exit('Run git submodule update --init first')
-    if sys.argv[1:2] == ['engine']:
+        sys.exit("Run git submodule update --init first")
+    if sys.argv[1:2] == ["engine"]:
         run(*sys.argv[2:])
         return
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('source', type=Path)
-    p.add_argument('project', type=Path)
-    p.add_argument('--study', type=Path, help='JSON keyword arguments for d.stress including key')
-    p.add_argument('--printer')
+    p.add_argument("source", type=Path)
+    p.add_argument("project", type=Path)
+    p.add_argument(
+        "--study", type=Path, help="JSON keyword arguments for d.stress including key"
+    )
+    p.add_argument("--printer")
+    p.add_argument("--freecad", action="store_true")
+    p.add_argument("--slice-check", action="store_true")
     a = p.parse_args()
     dest = a.project.resolve()
     study = json.loads(a.study.read_text()) if a.study else None
-    if study is not None and (not isinstance(study, dict) or 'key' not in study):
-        p.error('study requires a part key')
+    if study is not None and (not isinstance(study, dict) or "key" not in study):
+        p.error("study requires a part key")
     if dest.exists():
-        p.error('Choose a new project directory')
-    if a.source.suffix.lower() == '.zip':
+        p.error("Choose a new project directory")
+    if a.source.suffix.lower() == ".zip":
         with zipfile.ZipFile(a.source) as z:
-            if z.namelist() != ['model.step'] or z.getinfo('model.step').file_size > 256*1024**2:
-                p.error('Expected an Engineering ZIP with one model.step up to 256 MiB')
-            data = z.read('model.step')
+            if (
+                z.namelist() != ["model.step"]
+                or z.getinfo("model.step").file_size > 256 * 1024**2
+            ):
+                p.error("Expected an Engineering ZIP with one model.step up to 256 MiB")
+            data = z.read("model.step")
         import tempfile
+
         with tempfile.TemporaryDirectory() as tmp:
-            src = Path(tmp) / 'model.step'
+            src = Path(tmp) / "model.step"
             src.write_bytes(data)
-            run('init', dest, '--from-file', src)
+            run("init", dest, "--from-file", src)
     else:
-        run('init', dest, '--from-file', a.source.resolve())
+        run("init", dest, "--from-file", a.source.resolve())
     if study is not None:
-        with (dest / 'design.py').open('a') as f:
-            f.write('\n    d.stress(**json.loads(' + repr(json.dumps(study, allow_nan=False)) + '))\n')
-    run('build', dest, *(['--printer', a.printer] if a.printer else []))
-    run('verify', dest)
+        with (dest / "design.py").open("a") as f:
+            f.write(
+                "\n    d.stress(**json.loads("
+                + repr(json.dumps(study, allow_nan=False))
+                + "))\n"
+            )
+    run("build", dest, *(["--printer", a.printer] if a.printer else []))
+    run("verify", dest)
+    if a.freecad:
+        subprocess.run(
+            [
+                os.environ["FREECAD_PYTHON"],
+                str(ROOT / "scripts/freecad_review.py"),
+                str(dest / "versions/v001/files"),
+                str(dest),
+            ],
+            check=True,
+            env={
+                **os.environ,
+                "PYTHONPATH": os.environ.get("FREECAD_LIB", ""),
+                "HOME": str(dest.parent),
+                "PYTHONNOUSERSITE": "1",
+            },
+        )
+    if a.slice_check:
+        if not a.printer:
+            p.error("Choose an explicit printer for slicing")
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(ENGINE),
+                "slice-check",
+                str(dest),
+                "--printer",
+                a.printer,
+                "--engine",
+                os.environ["SLICER_ENGINE"],
+                "--binary",
+                os.environ["SLICER_BINARY"],
+                "--profiles",
+                os.environ["SLICER_PROFILES"],
+            ],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            report = json.loads(result.stdout)
+            if (
+                result.returncode
+                or not report["plates"]
+                or not all(row["ok"] for row in report["plates"])
+            ):
+                report["ok"] = False
+        except (ValueError, KeyError, TypeError):
+            report = dict(
+                ok=False,
+                plates=[],
+                error="Check the local slicer, printer and profiles. See server logs.",
+            )
+        (dest / "slice-check.json").write_text(json.dumps(report, allow_nan=False))
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

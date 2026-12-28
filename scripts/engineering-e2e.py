@@ -44,6 +44,7 @@ def server():
     finally:
         page.unlink(missing_ok=True)
         route.rmdir()
+        Path(".next/types/app/test-local/page.ts").unlink(missing_ok=True)
 
 
 with tempfile.TemporaryDirectory() as folder, server(), sync_playwright() as pw:
@@ -58,7 +59,9 @@ with tempfile.TemporaryDirectory() as folder, server(), sync_playwright() as pw:
     p.goto("http://127.0.0.1:3190/test-local", timeout=90000)
     p.locator("input").set_input_files(str(path))
     p.locator("select[name=printer]").select_option("a1-mini")
-    p.locator("input[type=checkbox]").check()
+    p.get_by_label("Linear static FEM").check()
+    if os.getenv("FREECAD_PYTHON"):
+        p.locator("input[name=freecad]").check()
     p.get_by_text("Build and verify").click()
     p.get_by_text("Download results").wait_for(timeout=90000)
     p.frame_locator('iframe[title="CadQuery Studio"]').get_by_text(
@@ -66,6 +69,11 @@ with tempfile.TemporaryDirectory() as folder, server(), sync_playwright() as pw:
     ).first.wait_for()
     print(p.locator("body").inner_text()[:380])
     print(p.frames[-1].locator("body").inner_text()[:400])
+    if os.getenv("FREECAD_PYTHON"):
+        for button, magic in [("FreeCAD document", b"PK"), ("PDF views", b"%PDF-")]:
+            with p.expect_download() as downloaded:
+                p.get_by_text(button, exact=True).click()
+            assert downloaded.value.path().read_bytes().startswith(magic)
     p.reload()
     p.locator("input").set_input_files(str(path))
     sel = p.get_by_label("Engineering history")
