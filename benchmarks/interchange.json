@@ -1,0 +1,184 @@
+{
+  "package": "@vcad/mcp@0.11.0-main.171",
+  "node": "v24.24.0",
+  "cadquery": "2.8.0",
+  "ocp": "7.9.3.1",
+  "rows": [
+    {
+      "name": "plate",
+      "volume": 12000.0,
+      "baseline": {
+        "pass": true,
+        "relativeVolumeError": 0.0,
+        "maxBoundsErrorMm": 0.0,
+        "probes": true
+      },
+      "vcadVolume": {
+        "direct": 12000,
+        "self": 12000
+      },
+      "direct": {
+        "pass": true,
+        "relativeVolumeError": 0.0,
+        "maxBoundsErrorMm": 0.0,
+        "probes": true
+      },
+      "self": {
+        "pass": true,
+        "relativeVolumeError": 0.0,
+        "maxBoundsErrorMm": 0.0,
+        "probes": true
+      },
+      "reverse": {
+        "pass": false,
+        "error": "10s timeout"
+      }
+    },
+    {
+      "name": "cylinder",
+      "volume": 1570.7963267948965,
+      "baseline": {
+        "pass": true,
+        "relativeVolumeError": 0.0,
+        "maxBoundsErrorMm": 0.0,
+        "probes": true
+      },
+      "vcadVolume": {
+        "direct": 1570.1655533938838,
+        "self": 1568.2742507295818
+      },
+      "direct": {
+        "pass": true,
+        "relativeVolumeError": 2.220446049250313e-16,
+        "maxBoundsErrorMm": 0.0,
+        "probes": true
+      },
+      "self": {
+        "pass": true,
+        "relativeVolumeError": 2.220446049250313e-16,
+        "maxBoundsErrorMm": 3.552713678800501e-15,
+        "probes": true
+      },
+      "reverse": {
+        "pass": false,
+        "error": "10s timeout"
+      }
+    },
+    {
+      "name": "four-holes",
+      "volume": 11839.150456136202,
+      "baseline": {
+        "pass": true,
+        "relativeVolumeError": 3.3306690738754696e-16,
+        "maxBoundsErrorMm": 0.0,
+        "probes": true
+      },
+      "vcadVolume": {
+        "direct": 11839.215038746735,
+        "self": 11840.767942037734
+      },
+      "direct": {
+        "pass": false,
+        "error": "invalid or unexpected solid count",
+        "solids": 0
+      },
+      "self": {
+        "pass": false,
+        "error": "invalid or unexpected solid count",
+        "solids": 0
+      },
+      "reverse": {
+        "pass": false,
+        "error": "10s timeout"
+      }
+    },
+    {
+      "name": "tray",
+      "volume": 14712.0,
+      "baseline": {
+        "pass": true,
+        "relativeVolumeError": 0.0,
+        "maxBoundsErrorMm": 0.0,
+        "probes": true
+      },
+      "vcadVolume": {
+        "direct": 14712,
+        "self": 14712
+      },
+      "direct": {
+        "pass": false,
+        "error": "invalid or unexpected solid count",
+        "solids": 0
+      },
+      "self": {
+        "pass": false,
+        "error": "invalid or unexpected solid count",
+        "solids": 0
+      },
+      "reverse": {
+        "pass": false,
+        "error": "10s timeout"
+      }
+    },
+    {
+      "name": "boss",
+      "volume": 12351.858377202056,
+      "baseline": {
+        "pass": true,
+        "relativeVolumeError": 1.1102230246251565e-15,
+        "maxBoundsErrorMm": 0.0,
+        "probes": true
+      },
+      "vcadVolume": {
+        "direct": 12351.741923350497,
+        "self": 12351.405005998464
+      },
+      "direct": {
+        "pass": true,
+        "relativeVolumeError": 2.220446049250313e-16,
+        "maxBoundsErrorMm": 0.0,
+        "probes": true
+      },
+      "self": {
+        "pass": true,
+        "relativeVolumeError": 2.220446049250313e-16,
+        "maxBoundsErrorMm": 0.0,
+        "probes": true
+      },
+      "reverse": {
+        "pass": false,
+        "error": "10s timeout"
+      }
+    },
+    {
+      "name": "fillet",
+      "volume": 11911.206462910175,
+      "baseline": {
+        "pass": true,
+        "relativeVolumeError": 3.3306690738754696e-16,
+        "maxBoundsErrorMm": 3.1307917175958906e-29,
+        "probes": true
+      },
+      "vcadVolume": {
+        "direct": 11909.181717581558,
+        "self": 11909.181717581558
+      },
+      "direct": {
+        "pass": true,
+        "relativeVolumeError": 6.737133961820518e-09,
+        "maxBoundsErrorMm": 2.220446049250313e-16,
+        "probes": true
+      },
+      "self": {
+        "pass": true,
+        "relativeVolumeError": 6.737133961820518e-09,
+        "maxBoundsErrorMm": 2.220446049250313e-16,
+        "probes": true
+      },
+      "reverse": {
+        "pass": false,
+        "error": "10s timeout"
+      }
+    }
+  ]
+}

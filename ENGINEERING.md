@@ -257,3 +257,7 @@ The fixture uses a 60 × 40 × 1.6 mm board with two 3.2 mm holes and one
 right-edge connector. The geometry test probes the exported solids and
 rejects insufficient corner and mounting clearances. The browser test uses
 the real import dialog, local engine and STEP reader.
+
+## Geometry kernel decision
+
+[Interchange tests with vcad Rust/WASM](benchmarks/README.md) cover six solids. OpenCascade remains the default.
