@@ -1,0 +1,15 @@
+{
+  "schema": "open3d/cantilever@1",
+  "length": 80,
+  "width": 24,
+  "thickness": 6,
+  "minThickness": 4,
+  "maxThickness": 24,
+  "step": 1,
+  "force": 147.1,
+  "young": 2400,
+  "poisson": 0.33,
+  "density": 1.24,
+  "maxStress": 20,
+  "maxDeflection": 2
+}

@@ -8,6 +8,8 @@ Access to a backend command alone does not imply browser parity.
 
 | Workflow | Entry point | Evidence and scope |
 | --- | --- | --- |
+| Parametric sizing, model review and FreeCAD | Import → Optimize a cantilever | [Workflow and tests](V2.md), [local model results](benchmarks/MODELS.md). Static rectangular beam and discrete thickness grid only. |
+| Geometric STEP difference | CLI with files or Git revisions | [Boolean volumes and tests](benchmarks/STEP-DIFF.md). Solids in the same coordinate system. |
 | Prompt, images, local and hosted models | A workbench, [model router](src/lib/ai/model-router.ts) | Existing provider and editor workflow. No external model needed in the tests below. |
 | Live iteration, replay, notes | Import → Local agent canvas, [agent bridge](packages/agent-skill) | [Browser test](scripts/live-e2e.py) opens B in a separate tab, exchanges a note and reply, downloads replay and imports the latest STEP. Configure a trusted disk project first. |
 | STEP handoff | Export → Engineering ZIP or Local build & FEM | [CLI integration](scripts/engineering-test.py), [browser](scripts/engineering-e2e.py). Geometry only, no parametric tree. |

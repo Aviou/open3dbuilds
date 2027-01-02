@@ -33,4 +33,6 @@ def server(component):
     finally:
         page.unlink(missing_ok=True)
         route.rmdir()
-        Path(".next/types/app/test-local/page.ts").unlink(missing_ok=True)
+        # Regenerate validator.ts too. It retains a dangling import after the
+        # fixture page is removed, which otherwise breaks pnpm typecheck.
+        subprocess.run(["node_modules/.bin/next", "typegen"], check=True)

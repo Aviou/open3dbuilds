@@ -345,6 +345,7 @@ export interface CustomJointSpec {
 }
 
 export interface CustomAssemblySpec {
+  cantilever?: import("@/lib/design/cantilever").Design;
   id: string;
   title: string;
   description: string;
