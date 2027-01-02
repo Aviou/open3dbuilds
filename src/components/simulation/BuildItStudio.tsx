@@ -39,6 +39,8 @@ import { FdmPrinterStation } from "@/components/scenes/FdmPrinterStation";
 import { GlueChoreographer } from "@/components/scenes/GlueChoreographer";
 import { SpringCamera7DOF, type Camera7DOFTarget } from "@/components/scenes/SpringCamera7DOF";
 import { CrispEdgesLayer } from "@/components/viewport/CrispEdgesLayer";
+import { CostPlan } from "./CostPlan";
+import { printMinutes } from "@/lib/assembly-cost";
 import { ExportMenu } from "@/components/studio/ExportMenu";
 import { KeepOutDecal } from "@/components/scenes/KeepOutDecal";
 import { PrinterSelector } from "@/components/studio/PrinterSelector";
@@ -948,6 +950,7 @@ function RubberFeetPress() {
 }
 /** Build it Right-Hand Drawer + Bottom Timeline Player + Printability Worker trigger */
 export function BuildItOverlayUI() {
+  const projectId = useWorkbenchStore((s) => s.activeProjectId);
   const mode = useWorkbenchStore((s) => s.mode);
   const assemblyId = useWorkbenchStore((s) => s.assemblyId);
   const projectTitle = useWorkbenchStore((s) => s.projectTitle);
@@ -1168,6 +1171,8 @@ export function BuildItOverlayUI() {
               )}
             </div>
 
+            <CostPlan key={projectId ?? assemblyId} projectId={projectId} parts={parts} instances={instances} bom={def.bom} />
+
             {/* Print & Export Actions Row */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-black/8 bg-[#faf9f5] px-3 py-2.5">
               <ExportMenu compact buttonLabel="Download" />
@@ -1322,7 +1327,7 @@ export function BuildItOverlayUI() {
                 const part = partMap.get(inst.partId);
                 const pl = printPlacements.find((x) => x.bodyId === inst.bodyId);
                 const isExpanded = expandedPartBodyId === inst.bodyId;
-                const estMins = Math.max(12, Math.round((part?.massGrams ?? 18) * 1.45));
+                const estMins = printMinutes(part?.massGrams ?? 18);
                 const estTimeStr = estMins >= 60 ? `${Math.floor(estMins / 60)}h ${estMins % 60}m` : `${estMins}m`;
                 const isWatertight = pl ? pl.isWatertight : (part?.isWatertight ?? true);
 
