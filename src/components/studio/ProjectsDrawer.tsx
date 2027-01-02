@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
+import { ProjectReview } from "./ProjectReview";
 
 function formatRelative(ts: number): string {
   const diff = Math.max(0, Date.now() - ts);
@@ -138,6 +139,8 @@ export function ProjectsDrawer() {
             className="hidden"
           />
         </div>
+
+        <ProjectReview />
 
         <div className="relative">
           <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[#00000055]" />
