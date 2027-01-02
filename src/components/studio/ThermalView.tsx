@@ -58,6 +58,6 @@ export function ThermalView({field:f}:{field:Field|MechanicalField}){
       </Canvas>
     </div>
     <p>{heat && <>Heat to sink {heat.sinkW.toPrecision(5)} W · Heat to air {heat.airW.toPrecision(5)} W · </>}{f.elements} tetrahedra</p>
-    <p className="text-xs">Undeformed single part. Surface stress uses adjacent element centroids. Legend includes internal extrema.</p>
+    <p className="text-xs">Undeformed analysis domain. Surface stress uses adjacent element centroids. Legend includes internal extrema.</p>
   </section>;
 }

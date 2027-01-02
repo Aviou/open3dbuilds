@@ -58,6 +58,19 @@ with (
         ).to_be_visible()
         expect(p.locator("input[name=thickness]")).to_have_value("15")
         print("PRODUCTION HOME, OPTIMIZE, SLIDER AND RELINK PASS")
+        p.close()
+        p = browser.new_page(viewport={"width": 1600, "height": 920})
+        p.goto(url)
+        p.get_by_test_id("home-import-btn").click()
+        p.get_by_text("Optimize parts and assemblies").click()
+        p.get_by_text("Linear carriage example").click()
+        p.get_by_text("Optimize designs", exact=False).click(timeout=90000)
+        p.get_by_text("Open selected STEP", exact=True).click(timeout=370000)
+        p.get_by_test_id("parts-btn").click(timeout=60000)
+        expect(
+            p.get_by_test_id("parts-drawer").get_by_text("Parts (6)", exact=True)
+        ).to_be_visible(timeout=60000)
+        print("PRODUCTION CARRIAGE, SELECTION AND SIX IMPORTED BODIES PASS")
     except Exception:
         if "p" in locals():
             print(p.locator("body").inner_text()[:1600])

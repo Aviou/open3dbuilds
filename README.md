@@ -1,4 +1,4 @@
-> **Fork** · [Local CadQuery builds, FEM, verification and FreeCAD review](ENGINEERING.md) · [Feature matrix](FEATURES.md) · [V2 workflows and tests](V2.md)
+> **Fork** · [Optimize parts and assemblies](OPTIMIZATION.md) · [Local CadQuery builds, FEM, verification and FreeCAD review](ENGINEERING.md) · [Feature matrix](FEATURES.md) · [V2 workflows and tests](V2.md)
 
 <div align="center"><a name="readme-top"></a>
 

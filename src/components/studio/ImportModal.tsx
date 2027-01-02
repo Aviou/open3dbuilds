@@ -12,6 +12,7 @@
 
 import { BoardEnclosure } from "./BoardEnclosure";
 import { CantileverTool } from "./CantileverTool";
+import { DesignSearch } from "./DesignSearch";
 import { PhotoProfile } from "./PhotoProfile";
 import { LiveProject } from "./LiveProject";
 import React, { useEffect, useRef, useState } from "react";
@@ -128,6 +129,7 @@ export function ImportModal() {
         </div>
 
         <div className="max-h-[78vh] overflow-y-auto px-5 py-4">
+          <DesignSearch openModel={handleFile}/>
           <CantileverTool/>
           <PhotoProfile openModel={handleFile}/>
           <LiveProject openModel={handleFile} draft={text=>{useWorkbenchStore.getState().setComposerPrefill(text);setOpen(false)}}/>

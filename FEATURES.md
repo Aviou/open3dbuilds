@@ -8,6 +8,7 @@ Access to a backend command alone does not imply browser parity.
 
 | Workflow | Entry point | Evidence and scope |
 | --- | --- | --- |
+| [Design optimization](OPTIMIZATION.md) | Import → Optimize parts and assemblies | Native parameters or STEP, motion samples, a fit gauge, static tipping, bonded FEM and result verification. Finite grids with explicit assumptions. |
 | Parametric sizing, model review and FreeCAD | Import → Optimize a cantilever | [Workflow and tests](V2.md), [local model results](benchmarks/MODELS.md). Static rectangular beam and discrete thickness grid only. |
 | Geometric STEP difference | CLI with files or Git revisions | [Boolean volumes and tests](benchmarks/STEP-DIFF.md). Solids in the same coordinate system. |
 | Calibrated photo and flat-stock planning | Import → Photo → flat part | [Contour limits, CNC, laser and browser checks](benchmarks/PHOTO.md). Planar extrusions and estimates only. |
