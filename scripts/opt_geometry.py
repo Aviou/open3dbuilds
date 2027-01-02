@@ -334,3 +334,26 @@ def save(solids, folder: Path) -> None:
             raise ValueError("STL export failed")
         draft.rename(step)
         mesh.rename(stl)
+
+
+@_checked
+def save_bodies(solids, folder: Path):
+    """The viewer imports each file as a mesh. Check indexed bodies in world coordinates."""
+    if len(solids) == 1:
+        return []
+    paths = []
+    for i, solid in enumerate(solids, 1):
+        info = _info(solid, i)
+        path = folder / f"selected-{i}.step"
+        if (
+            path.exists()
+            or path.is_symlink()
+            or solid.exportStep(str(path)) != IFSelect_RetDone
+        ):
+            raise ValueError(f"Part {i} export failed")
+        (restored,) = load(path)
+        _verify(_info(restored, i), info["min"], info["max"], info["volume"])
+        if math.dist(_properties(solid)[1], _properties(restored)[1]) > TOL:
+            raise ValueError(f"Part {i} centroid changed during separation")
+        paths.append(path)
+    return paths
