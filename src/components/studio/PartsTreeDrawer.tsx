@@ -18,6 +18,7 @@ import {
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import { getPrinter } from "@/lib/printers/catalog";
 import { FILAMENT_CATALOG } from "@/lib/filaments/catalog";
+import { JointControls } from "./JointControls";
 import type { EngineeringCheck } from "@/workers/protocol";
 
 export function PartsTreeDrawer() {
@@ -53,9 +54,6 @@ export function PartsTreeDrawer() {
   const setShowInterferenceOverlay = useWorkbenchStore((s) => s.setShowInterferenceOverlay);
   const printerId = useWorkbenchStore((s) => s.printerId);
   const customSpec = useWorkbenchStore((s) => s.customSpec);
-  const customJointValues = useWorkbenchStore((s) => s.customJointValues);
-  const setCustomJointValue = useWorkbenchStore((s) => s.setCustomJointValue);
-  const resetCustomJoints = useWorkbenchStore((s) => s.resetCustomJoints);
   const setPartFilament = useWorkbenchStore((s) => s.setPartFilament);
 
   const [expandedPart, setExpandedPart] = useState<string | null>(null);
@@ -219,42 +217,7 @@ export function PartsTreeDrawer() {
             </div>
 
             {customSpec?.joints && customSpec.joints.length > 0 && (
-              <div className="mt-2 rounded-lg border border-black/10 bg-[#faf9f5] p-2">
-                <div className="mb-1.5 flex items-center justify-between">
-                  <span className="text-[11px] font-semibold text-[#000000cc]">Articulated Joints</span>
-                  <button
-                    type="button"
-                    onClick={resetCustomJoints}
-                    className="text-[10.5px] font-medium text-[#257de0] hover:underline"
-                  >
-                    Reset
-                  </button>
-                </div>
-                <div className="space-y-2">
-                  {customSpec.joints.map((joint) => {
-                    const val = customJointValues[joint.id] ?? joint.defaultVal;
-                    return (
-                      <div key={joint.id}>
-                        <div className="flex items-center justify-between text-[11px]">
-                          <span className="font-medium text-[#000000cc]">{joint.label}</span>
-                          <span className="font-mono-num text-[#257de0]">
-                            {val.toFixed(joint.unit === "deg" ? 0 : 1)} {joint.unit}
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          min={joint.minVal}
-                          max={joint.maxVal}
-                          step={joint.unit === "deg" ? 1 : 0.5}
-                          value={val}
-                          onChange={(e) => setCustomJointValue(joint.id, Number(e.target.value))}
-                          className="mt-0.5 w-full accent-[#257de0]"
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
+              <JointControls key={customSpec.id} joints={customSpec.joints} />
             )}
 
             {anyHidden && (

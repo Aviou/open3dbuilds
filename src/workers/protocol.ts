@@ -331,6 +331,8 @@ export interface CustomPrimitiveSpec {
 }
 
 export interface CustomJointSpec {
+  /** Ratio of follower travel to driver travel from their respective defaults. */
+  drivenBy?: { jointId: string; ratio: number };
   id: string;
   label: string;
   partId: string;

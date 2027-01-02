@@ -1,8 +1,10 @@
 import { SESSION_STORAGE_KEY } from "@/lib/crash-report";
 import { create } from "zustand";
+import { resolveJointDrives } from "@/lib/kernel/joint-drives";
 import type {
   BedPlacement,
   CustomAssemblySpec,
+  CustomJointSpec,
   FeatureStep,
   KernelDiagnostic,
   OverlapHit,
@@ -377,6 +379,7 @@ export interface WorkbenchState {
   // Actions
   setCustomJointValue: (jointId: string, val: number) => void;
   resetCustomJoints: () => void;
+  setJointDrive: (id: string, drive?: CustomJointSpec["drivenBy"]) => string | null;
   setPartFilament: (partId: string, filamentId: string) => void;
   setProjectsDrawerOpen: (open: boolean) => void;
   refreshProjectLibrary: () => Promise<void>;
@@ -1017,6 +1020,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       return {
         assemblyId: "custom",
         customSpec: spec,
+        customJointValues: {},
         // A real parametric recipe supersedes imported triangles.
         importedModel: null,
         projectTitle: spec.title,
@@ -1385,6 +1389,34 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     })),
 
   resetCustomJoints: () => set({ customJointValues: {} }),
+
+  setJointDrive: (id, drive) => {
+    const state = get();
+    const spec = state.customSpec;
+    if (!spec?.joints?.some(j => j.id === id)) return "Select a joint to drive.";
+    const joints = spec.joints.map(j => j.id === id ? { ...j, drivenBy: drive } : j);
+    const solution = resolveJointDrives(joints, {});
+    if (!solution.ok) return solution.error;
+    const undoState = pushUndoSnapshot(state.undoState, {
+      kind: "draft",
+      label: drive ? "Link joints" : "Unlink joint",
+      timestamp: Date.now(),
+      activeVersion: state.activeVersion,
+      params: state.params,
+      suppressedFeatures: state.suppressedFeatures,
+      customSpec: spec,
+    }, true);
+    set({
+      customSpec: { ...spec, joints },
+      customJointValues: {},
+      comparingVersion: null,
+      undoState,
+      hasUnsavedDraft: true,
+      canUndo: undoState.past.length > 0,
+      canRedo: false,
+    });
+    return null;
+  },
 
   setPartFilament: (partId, filamentId) => {
     const preset = getFilamentById(filamentId);

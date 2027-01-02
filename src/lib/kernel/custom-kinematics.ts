@@ -3,6 +3,7 @@
 // matrices so custom assemblies articulate smoothly in Editor, Explode, Overlap sweep,
 // and MuJoCo multi-body physics.
 
+import { resolveJointDrives } from "./joint-drives";
 import type { CustomJointSpec, PartInstance } from "@/workers/protocol";
 
 function mulMat4(a: Float32Array, b: Float32Array): Float32Array {
@@ -89,6 +90,9 @@ export function composeCustomKinematics(
   joints: CustomJointSpec[],
   jointValues: Record<string, number>,
 ): Map<string, Float32Array> {
+  const solution = resolveJointDrives(joints, jointValues);
+  // A malformed recipe must not display an impossible pose. The drawer explains why.
+  if (!solution.ok) return new Map(instances.map((instance) => [instance.bodyId, instance.matrix16]));
   const jointByPart = new Map<string, CustomJointSpec>();
   for (const j of joints) {
     jointByPart.set(j.partId, j);
@@ -106,7 +110,7 @@ export function composeCustomKinematics(
       deltaMemo.set(partId, identity);
       return identity;
     }
-    const rawVal = jointValues[joint.id] ?? joint.defaultVal;
+    const rawVal = solution.travel.get(joint.id)!.value;
     const ownDelta = computeJointDeltaMat4(joint, rawVal);
     const parentDelta = joint.parentPartId
       ? getCumulativeDelta(joint.parentPartId, depth + 1)
