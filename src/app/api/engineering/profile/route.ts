@@ -88,6 +88,7 @@ export async function POST(req: Request) {
     const run = {
       env: {
         PATH: process.env.PATH,
+        NODE_ENV: process.env.NODE_ENV,
         HOME: folder,
         OPENBLAS_NUM_THREADS: "1",
         OMP_NUM_THREADS: "1",
