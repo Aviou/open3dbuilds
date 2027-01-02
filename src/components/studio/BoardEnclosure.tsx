@@ -1,7 +1,8 @@
 "use client";
 import {useEffect,useRef,useState} from "react";
 
-type Report = {slotCount:number;corrections:{field:string;side?:string;before:unknown;after:unknown}[];outer:number[];board:{width:number;height:number;thickness:number;holes:number[][];ports:{ref:string;side:string;width:number}[];review:string[]}};
+type Source = {caseId:string;candidate:string;sha256:string;vias:number;segments:number;lengthMm:number;ignoredChecks:number};
+type Report = {slotCount:number;corrections:{field:string;side?:string;before:unknown;after:unknown}[];outer:number[];board:{pcbEngine?:Source;width:number;height:number;thickness:number;holes:number[][];ports:{ref:string;side:string;width:number}[];review:string[]}};
 type Output = {report:Report;archive:Uint8Array;model:File;bodies:File[]};
 const fields = [
   ["wall","Wall",2,1,6],["gap","Side gap",1,.3,5],["lift","Stand-off",4,2,30],
@@ -9,6 +10,7 @@ const fields = [
 ] as const;
 
 export function BoardEnclosure({openModel}:{openModel:(file:File,bodies:File[])=>Promise<void>}){
+  const [packaged,setPackaged]=useState(false);
   const [output,setOutput]=useState<Output>();
   const [problem,setProblem]=useState("");
   const [busy,setBusy]=useState(false);
@@ -21,7 +23,10 @@ export function BoardEnclosure({openModel}:{openModel:(file:File,bodies:File[])=
     controller.current=new AbortController();
     try{
       const response=await fetch("/api/engineering",{method:"POST",
-        headers:{"Content-Type":"application/x-kicad-pcb","X-Enclosure":JSON.stringify({...options,autoFit:data.has("autoFit")})},
+        headers:{
+          "Content-Type":packaged?"application/x-pcb-engine-zip":"application/x-kicad-pcb",
+          "X-Enclosure":JSON.stringify({...options,autoFit:data.has("autoFit"),caseId:data.get("caseId")}),
+        },
         body:data.get("board") as File,signal:controller.current.signal});
       if(!response.ok)throw new Error((await response.json()).message);
       const archive=new Uint8Array(await response.arrayBuffer());
@@ -34,12 +39,17 @@ export function BoardEnclosure({openModel}:{openModel:(file:File,bodies:File[])=
     finally{setBusy(false)}
   }
   const b=output?.report.board;
+  const source=b?.pcbEngine;
   return <details className="mb-3 rounded-xl border border-black/10 p-3 text-xs">
     <summary className="cursor-pointer font-semibold">KiCad PCB → enclosure</summary>
-    <p className="my-2">Local Linux server only. Select a trusted .kicad_pcb file. All dimensions in mm.</p>
+    <p className="my-2">Local Linux server only. Select a trusted .kicad_pcb or PCB Engine ZIP. All dimensions in mm.</p>
     <form onSubmit={e=>{e.preventDefault();void generate(e.currentTarget)}} onChange={()=>{setOutput(undefined);setProblem("")}}>
       <fieldset disabled={busy}>
-        <input required name="board" aria-label="KiCad board" type="file" accept=".kicad_pcb"/>
+        <input required name="board" aria-label="KiCad board" type="file" accept=".kicad_pcb,.zip"
+          onChange={e=>setPackaged(e.target.files?.[0]?.name.toLowerCase().endsWith(".zip")??false)}/>
+        {packaged && <label className="my-2 block">PCB Engine case ID
+          <input required name="caseId" maxLength={64} className="mt-1 block w-full rounded border p-1" placeholder="Case key from results.json"/>
+        </label>}
         <div className="my-3 grid grid-cols-3 gap-2">
           {fields.map(([name,label,v,min,max])=><label key={name}>{label}
             <input className="mt-1 block w-full rounded border p-1" name={name} type="number" step="any" min={min} max={max} required defaultValue={v}/>
@@ -51,6 +61,12 @@ export function BoardEnclosure({openModel}:{openModel:(file:File,bodies:File[])=
     </form>
     {problem && <p role="alert" className="mt-2 text-red-700">{problem}</p>}
     {output && b && <div className="mt-3 space-y-2">
+      {source && <div className="space-y-1 rounded border p-2">
+        <p>PCB Engine · {source.caseId} · {source.candidate}</p>
+        <p>Routing totals match · {source.segments} segments · {source.vias} vias · {source.lengthMm} mm</p>
+        <p className="break-all">Board SHA-256 matches manifest · {source.sha256}</p>
+        <p>Saved DRC lists no issues · {source.ignoredChecks} ignored checks. DRC was not rerun. Check fit and fabrication separately.</p>
+      </div>}
       <p>PCB {b.width} × {b.height} × {b.thickness} mm · {b.holes.length} mounts · {output.report.slotCount} slots</p>
       <p>Enclosure {output.report.outer.map(n=>+n.toFixed(3)).join(" × ")} mm</p>
       {output.report.corrections.map((c,i)=><p key={i} className="text-amber-800">

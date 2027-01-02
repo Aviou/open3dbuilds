@@ -157,14 +157,18 @@ def build(board, options, out):
 
 if __name__ == "__main__":
     src, dest, params = map(Path, sys.argv[1:])
-    board = json.loads(
-        subprocess.check_output(
+    options = json.loads(params.read_text())
+    cmd = [os.environ["KICAD_PYTHON"]]
+    if src.suffix.lower() == ".zip":
+        cmd.extend(
             [
-                os.environ["KICAD_PYTHON"],
-                str(Path(__file__).with_name("board_info.py")),
+                str(Path(__file__).with_name("pcb_engine.py")),
                 str(src),
+                options.pop("caseId"),
             ]
         )
-    )
-    report = build(board, json.loads(params.read_text()), dest)
+    else:
+        cmd.extend([str(Path(__file__).with_name("board_info.py")), str(src)])
+    board = json.loads(subprocess.check_output(cmd))
+    report = build(board, options, dest)
     (dest / "enclosure.json").write_text(json.dumps(report, indent=2, allow_nan=False))

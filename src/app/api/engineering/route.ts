@@ -75,7 +75,8 @@ export async function GET(req:Request) {
 }
 
 export async function POST(req: Request) {
-  const board=req.headers.get("content-type")==="application/x-kicad-pcb";
+  const packaged=req.headers.get("content-type")==="application/x-pcb-engine-zip";
+  const board=packaged||req.headers.get("content-type")==="application/x-kicad-pcb";
   const host = req.headers.get("host") || "";
   const python = process.env.ENGINEERING_PYTHON;
   if (!python || process.platform !== "linux") return error("Enable ENGINEERING_PYTHON on a local Linux server.",403);
@@ -89,20 +90,25 @@ export async function POST(req: Request) {
     if(!process.env.KICAD_PYTHON?.startsWith("/")) return error("Configure KICAD_PYTHON on the local server.",403);
     let params;
     try{
-      const {wall,gap,lift,head,port,autoFit}=JSON.parse(req.headers.get("x-enclosure")||"");
+      const {wall,gap,lift,head,port,autoFit,caseId}=JSON.parse(req.headers.get("x-enclosure")||"");
+      if(packaged && (typeof caseId!=="string"||!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(caseId)))
+        return error("Enter the case ID from results.json.",400);
       if(![wall,gap,lift,head,port].every(Number.isFinite)||wall<1||wall>6||gap<.3||gap>5||
         lift<2||lift>30||head<5||head>100||port<1||port>97||(autoFit!==true && port+3>head))
         return error("Check dimensions. Allow at least 3 mm above the connector.",400);
-      params={wall,gap,lift,head,port,autoFit:autoFit===true};
+      params={wall,gap,lift,head,port,autoFit:autoFit===true,...(packaged?{caseId}:{})};
     }catch{return error("Invalid enclosure parameters.",400)}
     busy=true;
     let folder;
     try{
       const bytes=new Uint8Array(await req.arrayBuffer());
-      if(bytes.length!==size||!/^\s*\(kicad_pcb\s/.test(new TextDecoder().decode(bytes.slice(0,128))))
+      if(bytes.length!==size) return error("Input length mismatch.",400);
+      if(packaged && !(bytes[0]===80&&bytes[1]===75&&bytes[2]===3&&bytes[3]===4))
+        return error("Expected a PCB Engine ZIP.",400);
+      if(!packaged && !/^\s*\(kicad_pcb\s/.test(new TextDecoder().decode(bytes.slice(0,128))))
         return error("Expected a KiCad PCB file.",400);
       folder=await mkdtemp(join(tmpdir(),"board-"));
-      const src=join(folder,"input.kicad_pcb"), config=join(folder,"options.json");
+      const src=join(folder,packaged?"input.zip":"input.kicad_pcb"), config=join(folder,"options.json");
       await writeFile(src,bytes);
       await writeFile(config,JSON.stringify(params));
       await run(python,[src,folder,config],req.signal,true);
@@ -111,6 +117,7 @@ export async function POST(req: Request) {
         files[name]=await readFile(join(folder,name));
       return new Response(new Uint8Array(zipSync(files)),{headers:{"Content-Type":"application/zip","Cache-Control":"no-store"}});
     }catch(e){
+      if(packaged) return error("Check the ZIP, case ID, selected board hash, saved DRC results, routing totals and enclosure clearances.",422);
       console.error("Enclosure build",e);
       return error("Check the KiCad installation, closed outline, mounting holes and corner clearances.",422);
     }finally{
