@@ -12,6 +12,7 @@
 
 import { BoardEnclosure } from "./BoardEnclosure";
 import { CantileverTool } from "./CantileverTool";
+import { PhotoProfile } from "./PhotoProfile";
 import { LiveProject } from "./LiveProject";
 import React, { useEffect, useRef, useState } from "react";
 import { AlertCircle, FileUp, Loader2, Ruler, UploadCloud, X } from "lucide-react";
@@ -128,6 +129,7 @@ export function ImportModal() {
 
         <div className="max-h-[78vh] overflow-y-auto px-5 py-4">
           <CantileverTool/>
+          <PhotoProfile openModel={handleFile}/>
           <LiveProject openModel={handleFile} draft={text=>{useWorkbenchStore.getState().setComposerPrefill(text);setOpen(false)}}/>
           <BoardEnclosure openModel={handleFile}/>
           <input
